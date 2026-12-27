@@ -2,6 +2,7 @@
   "name": "dont-look-back",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "DON'T LOOK BACK - 3D Multiplayer Horror Survival Game by Bryan Kim Calipes",
   "scripts": {
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",

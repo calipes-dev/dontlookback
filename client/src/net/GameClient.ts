@@ -512,9 +512,15 @@ export class GameClient {
           isPublic: false,
         }),
       });
-      const data = await res.json();
-      if (!data.ok) {
-        return { ok: false, error: data.error || 'Could not create room.' };
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        return { ok: false, error: `Server error (${res.status}). Check Vercel Function logs.` };
+      }
+      if (!res.ok || !data?.ok) {
+        return { ok: false, error: data?.error || `Could not create room (HTTP ${res.status}).` };
       }
 
       this.stopServerlessRoom(true);
@@ -550,9 +556,15 @@ export class GameClient {
           playerToken: this.playerToken,
         }),
       });
-      const data = await res.json();
-      if (!data.ok) {
-        return { ok: false, error: data.error || 'Could not find a match.' };
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        return { ok: false, error: `Server error (${res.status}). Check Vercel Function logs.` };
+      }
+      if (!res.ok || !data?.ok) {
+        return { ok: false, error: data?.error || `Could not find a match (HTTP ${res.status}).` };
       }
 
       this.stopServerlessRoom(true);
@@ -598,9 +610,15 @@ export class GameClient {
           playerToken: this.playerToken,
         }),
       });
-      const data = await res.json();
-      if (!data.ok) {
-        return { ok: false, error: data.error || 'Room not found.' };
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        return { ok: false, error: `Server error (${res.status}). Check Vercel Function logs.` };
+      }
+      if (!res.ok || !data?.ok) {
+        return { ok: false, error: data?.error || `Room not found (HTTP ${res.status}).` };
       }
 
       this.stopServerlessRoom(true);
