@@ -78,9 +78,9 @@ const detectMobile = (): boolean => {
 };
 
 const DEFAULT_SETTINGS: GameSettings = {
-  masterVolume: 0.8,
-  musicVolume: 0.65,
-  sfxVolume: 0.85,
+  masterVolume: detectMobile() ? 1.0 : 0.85,
+  musicVolume: detectMobile() ? 0.85 : 0.65,
+  sfxVolume: detectMobile() ? 1.0 : 0.9,
   muted: false,
   videoQuality: detectMobile() ? 'medium' : 'high',
 };
@@ -110,6 +110,7 @@ export const App: React.FC = () => {
   const [localId, setLocalId] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [onlineCount, setOnlineCount] = useState(1);
+  const [pingMs, setPingMs] = useState<number | null>(null);
   const [lobbyBusy, setLobbyBusy] = useState(false);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
@@ -244,6 +245,9 @@ export const App: React.FC = () => {
       },
       onOnlineCount: (count) => {
         setOnlineCount(count);
+      },
+      onPingChange: (ms) => {
+        setPingMs(ms);
       },
       onRoomState: (nextRoom) => {
         latestRoomRef.current = nextRoom;
@@ -670,6 +674,7 @@ export const App: React.FC = () => {
           playerName={playerName}
           onlineCount={onlineCount}
           connected={connected}
+          isMobile={isMobile}
           onChangeName={setPlayerName}
           onPlay={() => {
             soundEngine.setMusicMode('menu');
@@ -738,6 +743,7 @@ export const App: React.FC = () => {
           isPointerLocked={isPointerLocked}
           bannerMessage={bannerMessage}
           isMobile={isMobile}
+          pingMs={pingMs}
           activeVerse={activeVerse}
           verseMatchedCount={verseMatchedCount}
           verseMismatch={verseMismatch}
@@ -748,7 +754,6 @@ export const App: React.FC = () => {
           onRequestLock={() => sceneRef.current?.requestPointerLock()}
           onJoystickMove={(x, y) => sceneRef.current?.setJoystickInput(x, y)}
           onLookDelta={(dx, dy) => sceneRef.current?.addLookDelta(dx, dy)}
-          onQuickLookBack={() => sceneRef.current?.quickLookBack()}
           onToggleMobileRun={(r) => sceneRef.current?.setMobileRunning(r)}
           onToggleMobileCrouch={(c) => sceneRef.current?.setMobileCrouching(c)}
           onInteract={() => clientRef.current?.interact()}

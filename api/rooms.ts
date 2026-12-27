@@ -21,9 +21,14 @@ async function ensureSchema(sql: ReturnType<typeof neon>) {
       events_json JSONB NOT NULL DEFAULT '[]'::jsonb,
       event_seq INTEGER NOT NULL DEFAULT 0,
       guest_actions JSONB NOT NULL DEFAULT '[]'::jsonb,
+      host_signals JSONB NOT NULL DEFAULT '[]'::jsonb,
+      signal_seq INTEGER NOT NULL DEFAULT 0,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
+  // Safe incremental migration for existing Neon tables
+  await sql`ALTER TABLE game_rooms ADD COLUMN IF NOT EXISTS host_signals JSONB NOT NULL DEFAULT '[]'::jsonb`;
+  await sql`ALTER TABLE game_rooms ADD COLUMN IF NOT EXISTS signal_seq INTEGER NOT NULL DEFAULT 0`;
   schemaReady = true;
 }
 
@@ -70,7 +75,7 @@ export default async function handler(req: any, res: any) {
     const action = String(body.action || '');
     const playerToken = String(body.playerToken || '').trim().slice(0, 64);
 
-    // 1. Online Presence Heartbeat + Automatic Stale Pruning
+    // 1. Online Presence Heartbeat + Stale Cleanup
     if (action === 'heartbeat') {
       if (playerToken) {
         await sql`
@@ -89,7 +94,7 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // 2. Create Private or Public Co-op Room (Host runs authoritative GameEngine in browser!)
+    // 2. Create Private or Public Co-op Room
     if (action === 'create_room') {
       const isPublic = Boolean(body.isPublic);
       const initialState = body.state ? JSON.stringify(body.state) : null;
@@ -100,24 +105,24 @@ export default async function handler(req: any, res: any) {
         code = makeRoomCode();
       }
       await sql`
-        INSERT INTO game_rooms (code, host_token, is_public, phase, human_count, state_json, events_json, event_seq, guest_actions, updated_at)
-        VALUES (${code}, ${playerToken}, ${isPublic}, 'lobby', 1, ${initialState}::jsonb, '[]'::jsonb, 0, '[]'::jsonb, NOW())
+        INSERT INTO game_rooms (code, host_token, is_public, phase, human_count, state_json, events_json, event_seq, guest_actions, host_signals, signal_seq, updated_at)
+        VALUES (${code}, ${playerToken}, ${isPublic}, 'lobby', 1, ${initialState}::jsonb, '[]'::jsonb, 0, '[]'::jsonb, '[]'::jsonb, 0, NOW())
       `;
       return res.status(200).json({ ok: true, configured: true, code, isHost: true });
     }
 
-    // 3. Find a Match (Join an open public lobby OR create one as Host)
+    // 3. Find a Match
     if (action === 'find_match') {
       const playerName = String(body.playerName || 'Survivor').trim().slice(0, 20) || 'Survivor';
       await sql`DELETE FROM game_rooms WHERE updated_at < NOW() - INTERVAL '3 minutes'`;
       const openRooms = (await sql`
-        SELECT code, state_json, event_seq
+        SELECT code, state_json, event_seq, signal_seq
         FROM game_rooms
         WHERE is_public = TRUE
           AND phase = 'lobby'
           AND human_count < 4
           AND host_token <> ${playerToken}
-          AND updated_at > NOW() - INTERVAL '18 seconds'
+          AND updated_at > NOW() - INTERVAL '20 seconds'
         ORDER BY updated_at DESC
         LIMIT 1
       `) as any[];
@@ -139,24 +144,24 @@ export default async function handler(req: any, res: any) {
           isHost: false,
           state: room.state_json,
           eventSeq: room.event_seq ?? 0,
+          signalSeq: room.signal_seq ?? 0,
         });
       }
 
-      // No public room open -> become Host of a new public room!
       const code = makeRoomCode();
       await sql`
-        INSERT INTO game_rooms (code, host_token, is_public, phase, human_count, state_json, events_json, event_seq, guest_actions, updated_at)
-        VALUES (${code}, ${playerToken}, TRUE, 'lobby', 1, NULL, '[]'::jsonb, 0, '[]'::jsonb, NOW())
+        INSERT INTO game_rooms (code, host_token, is_public, phase, human_count, state_json, events_json, event_seq, guest_actions, host_signals, signal_seq, updated_at)
+        VALUES (${code}, ${playerToken}, TRUE, 'lobby', 1, NULL, '[]'::jsonb, 0, '[]'::jsonb, '[]'::jsonb, 0, NOW())
       `;
       return res.status(200).json({ ok: true, configured: true, code, isHost: true });
     }
 
-    // 4. Join Room by 5-character Code
+    // 4. Join Room by Code
     if (action === 'join_room') {
       const code = String(body.code || '').trim().toUpperCase();
       const playerName = String(body.playerName || 'Survivor').trim().slice(0, 20) || 'Survivor';
       const rows = (await sql`
-        SELECT code, host_token, phase, human_count, state_json, event_seq, updated_at
+        SELECT code, host_token, phase, human_count, state_json, event_seq, signal_seq
         FROM game_rooms
         WHERE code = ${code}
         LIMIT 1
@@ -189,86 +194,129 @@ export default async function handler(req: any, res: any) {
         isHost: false,
         state: room.state_json,
         eventSeq: room.event_seq ?? 0,
+        signalSeq: room.signal_seq ?? 0,
       });
     }
 
-    // 5. Host Sync: Write authoritative RoomState + new Events, and atomically pop queued Guest Actions!
+    // 5. FAST SINGLE-QUERY Host Sync: Updates state, appends events & WebRTC signals, and atomically pops guest_actions!
     if (action === 'host_sync') {
       const code = String(body.code || '').trim().toUpperCase();
       const phase = String(body.phase || 'lobby').slice(0, 16);
       const humanCount = Math.max(1, Math.min(4, Number(body.humanCount) || 1));
       const stateJson = JSON.stringify(body.state ?? null);
       const newEvents = Array.isArray(body.events) ? body.events.slice(-24) : [];
-
-      const existingRows = (await sql`
-        SELECT events_json, event_seq
-        FROM game_rooms
-        WHERE code = ${code} AND host_token = ${playerToken}
-        LIMIT 1
-      `) as any[];
-
-      if (existingRows.length === 0) {
-        return res.status(200).json({ ok: false, configured: true, error: 'Room closed.' });
-      }
-
-      let curSeq = Number(existingRows[0].event_seq) || 0;
-      const prevEvents = Array.isArray(existingRows[0].events_json)
-        ? existingRows[0].events_json
-        : [];
-      const stamped = newEvents.map((e: any) => ({ seq: ++curSeq, event: e }));
-      const mergedEvents = [...prevEvents, ...stamped].slice(-40);
-      const eventsJson = JSON.stringify(mergedEvents);
+      const newSignals = Array.isArray(body.hostSignals) ? body.hostSignals.slice(-24) : [];
+      const newEventsJson = JSON.stringify(newEvents);
+      const newSignalsJson = JSON.stringify(newSignals);
 
       const popped = (await sql`
         WITH old AS (
-          SELECT code, guest_actions
+          SELECT code, guest_actions, events_json, event_seq, host_signals, signal_seq
           FROM game_rooms
           WHERE code = ${code} AND host_token = ${playerToken}
           FOR UPDATE
+        ),
+        merged AS (
+          SELECT
+            old.code,
+            old.guest_actions,
+            old.event_seq + jsonb_array_length(${newEventsJson}::jsonb) AS next_event_seq,
+            COALESCE(
+              (
+                SELECT jsonb_agg(item ORDER BY (item->>'seq')::int)
+                FROM (
+                  SELECT elem AS item
+                  FROM jsonb_array_elements(old.events_json) elem
+                  UNION ALL
+                  SELECT jsonb_build_object('seq', old.event_seq + ord, 'event', val) AS item
+                  FROM jsonb_array_elements(${newEventsJson}::jsonb) WITH ORDINALITY AS t(val, ord)
+                ) combined
+                WHERE (item->>'seq')::int > (old.event_seq + jsonb_array_length(${newEventsJson}::jsonb) - 40)
+              ),
+              '[]'::jsonb
+            ) AS next_events,
+            old.signal_seq + jsonb_array_length(${newSignalsJson}::jsonb) AS next_signal_seq,
+            COALESCE(
+              (
+                SELECT jsonb_agg(item ORDER BY (item->>'seq')::int)
+                FROM (
+                  SELECT elem AS item
+                  FROM jsonb_array_elements(old.host_signals) elem
+                  UNION ALL
+                  SELECT jsonb_build_object('seq', old.signal_seq + ord, 'signal', val) AS item
+                  FROM jsonb_array_elements(${newSignalsJson}::jsonb) WITH ORDINALITY AS t(val, ord)
+                ) combined_sig
+                WHERE (item->>'seq')::int > (old.signal_seq + jsonb_array_length(${newSignalsJson}::jsonb) - 48)
+              ),
+              '[]'::jsonb
+            ) AS next_signals
+          FROM old
         )
         UPDATE game_rooms r
         SET phase = ${phase},
             human_count = ${humanCount},
             state_json = ${stateJson}::jsonb,
-            events_json = ${eventsJson}::jsonb,
-            event_seq = ${curSeq},
+            events_json = m.next_events,
+            event_seq = m.next_event_seq,
+            host_signals = m.next_signals,
+            signal_seq = m.next_signal_seq,
             guest_actions = '[]'::jsonb,
             updated_at = NOW()
-        FROM old
-        WHERE r.code = old.code
-        RETURNING old.guest_actions AS popped_actions
+        FROM merged m
+        WHERE r.code = m.code
+        RETURNING m.guest_actions AS popped_actions, m.next_event_seq AS event_seq
       `) as any[];
+
+      if (popped.length === 0) {
+        return res.status(200).json({ ok: false, configured: true, error: 'Room closed.' });
+      }
 
       return res.status(200).json({
         ok: true,
         configured: true,
         guestActions: Array.isArray(popped[0]?.popped_actions) ? popped[0].popped_actions : [],
-        eventSeq: curSeq,
+        eventSeq: Number(popped[0]?.event_seq) || 0,
       });
     }
 
-    // 6. Guest Sync: Push queued guest input/actions & read latest Host state + new events!
+    // 6. FAST SINGLE-QUERY Guest Sync: Pushes guest actions/RTC offers & reads state + fresh events + WebRTC signals!
     if (action === 'guest_sync') {
       const code = String(body.code || '').trim().toUpperCase();
       const lastEventSeq = Number(body.lastEventSeq) || 0;
-      const incoming = Array.isArray(body.actions) ? body.actions.slice(0, 12) : [];
+      const lastSignalSeq = Number(body.lastSignalSeq) || 0;
+      const incoming = Array.isArray(body.actions) ? body.actions.slice(0, 16) : [];
+      const skipState = Boolean(body.skipState);
 
       let rows: any[];
       if (incoming.length > 0) {
         const actionsJson = JSON.stringify(incoming);
-        rows = (await sql`
-          UPDATE game_rooms
-          SET guest_actions = guest_actions || ${actionsJson}::jsonb
-          WHERE code = ${code}
-          RETURNING state_json, events_json, event_seq, updated_at
-        `) as any[];
+        rows = skipState
+          ? ((await sql`
+              UPDATE game_rooms
+              SET guest_actions = guest_actions || ${actionsJson}::jsonb
+              WHERE code = ${code}
+              RETURNING NULL::jsonb AS state_json, events_json, event_seq, host_signals, signal_seq, updated_at
+            `) as any[])
+          : ((await sql`
+              UPDATE game_rooms
+              SET guest_actions = guest_actions || ${actionsJson}::jsonb
+              WHERE code = ${code}
+              RETURNING state_json, events_json, event_seq, host_signals, signal_seq, updated_at
+            `) as any[]);
       } else {
-        rows = (await sql`
-          SELECT state_json, events_json, event_seq, updated_at
-          FROM game_rooms
-          WHERE code = ${code}
-          LIMIT 1
-        `) as any[];
+        rows = skipState
+          ? ((await sql`
+              SELECT NULL::jsonb AS state_json, events_json, event_seq, host_signals, signal_seq, updated_at
+              FROM game_rooms
+              WHERE code = ${code}
+              LIMIT 1
+            `) as any[])
+          : ((await sql`
+              SELECT state_json, events_json, event_seq, host_signals, signal_seq, updated_at
+              FROM game_rooms
+              WHERE code = ${code}
+              LIMIT 1
+            `) as any[]);
       }
 
       if (rows.length === 0) {
@@ -277,11 +325,19 @@ export default async function handler(req: any, res: any) {
 
       const row = rows[0];
       const allEvents = Array.isArray(row.events_json) ? row.events_json : [];
-      const freshEvents = allEvents
-        .filter((e: any) => (Number(e?.seq) || 0) > lastEventSeq)
-        .map((e: any) => e.event);
+      const freshEvents = skipState
+        ? []
+        : allEvents
+            .filter((e: any) => (Number(e?.seq) || 0) > lastEventSeq)
+            .map((e: any) => e.event);
+
+      const allSignals = Array.isArray(row.host_signals) ? row.host_signals : [];
+      const freshSignals = allSignals
+        .filter((s: any) => (Number(s?.seq) || 0) > lastSignalSeq && s?.signal?.to === playerToken)
+        .map((s: any) => s.signal);
+
       const updatedMs = new Date(row.updated_at).getTime();
-      const hostAlive = Date.now() - updatedMs < 20000;
+      const hostAlive = Date.now() - updatedMs < 24000;
 
       return res.status(200).json({
         ok: true,
@@ -289,11 +345,13 @@ export default async function handler(req: any, res: any) {
         state: row.state_json,
         events: freshEvents,
         eventSeq: Number(row.event_seq) || lastEventSeq,
+        signals: freshSignals,
+        signalSeq: Number(row.signal_seq) || lastSignalSeq,
         hostAlive,
       });
     }
 
-    // 7. Check Ongoing Session after Browser Refresh (Reconnect or Quit prompt!)
+    // 7. Check Ongoing Session after Browser Refresh
     if (action === 'check_session') {
       const code = String(body.code || '').trim().toUpperCase();
       const rows = (await sql`
@@ -328,7 +386,7 @@ export default async function handler(req: any, res: any) {
     if (action === 'reconnect_room') {
       const code = String(body.code || '').trim().toUpperCase();
       const rows = (await sql`
-        SELECT code, host_token, state_json, event_seq
+        SELECT code, host_token, state_json, event_seq, signal_seq
         FROM game_rooms
         WHERE code = ${code} AND phase IN ('playing', 'loading')
         LIMIT 1
@@ -348,6 +406,7 @@ export default async function handler(req: any, res: any) {
         isHost: false,
         state: rows[0].state_json,
         eventSeq: Number(rows[0].event_seq) || 0,
+        signalSeq: Number(rows[0].signal_seq) || 0,
       });
     }
 

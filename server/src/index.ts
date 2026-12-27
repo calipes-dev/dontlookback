@@ -108,6 +108,10 @@ app.use(express.static(distClientPath));
 io.on('connection', (socket) => {
   broadcastOnlineCount();
 
+  socket.on('ping_check', (cb) => {
+    if (typeof cb === 'function') cb();
+  });
+
   socket.on('find_match', ({ playerName, playerToken }: { playerName: string; playerToken?: string }, cb) => {
     let targetRoom: GameRoom | null = null;
     for (const code of publicRooms) {

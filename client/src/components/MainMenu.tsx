@@ -15,6 +15,7 @@ interface MainMenuProps {
   playerName: string;
   onlineCount: number;
   connected: boolean;
+  isMobile: boolean;
   onChangeName: (name: string) => void;
   onPlay: () => void;
   onOpenSettings: () => void;
@@ -65,6 +66,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   playerName,
   onlineCount,
   connected,
+  isMobile,
   onChangeName,
   onPlay,
   onOpenSettings,
@@ -243,32 +245,34 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           4-Survivor Co-op Horror &bull; Headphones &amp; Mic Recommended
         </p>
 
-        <div className="hidden md:flex items-center gap-3 text-zinc-300 font-medium">
-          <span className="flex items-center gap-1.5">
-            <kbd className="px-1.5 py-0.5 bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
-              C
-            </kbd>
-            <span className="text-zinc-400">Sneak</span>
-          </span>
-          <span className="flex items-center gap-1.5">
-            <kbd className="px-1.5 py-0.5 bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
-              E
-            </kbd>
-            <span className="text-zinc-400">Search / Open</span>
-          </span>
-          <span className="flex items-center gap-1.5">
-            <kbd className="px-1.5 py-0.5 bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
-              F
-            </kbd>
-            <span className="text-zinc-400">Light</span>
-          </span>
-          <span className="flex items-center gap-1.5">
-            <kbd className="px-1.5 py-0.5 bg-amber-400 text-zinc-950 font-mono-hud text-[10px] font-bold">
-              MIC
-            </kbd>
-            <span className="text-zinc-400">Scripture</span>
-          </span>
-        </div>
+        {!isMobile && (
+          <div className="hidden md:flex items-center gap-3 text-zinc-300 font-medium">
+            <span className="flex items-center gap-1.5">
+              <kbd className="px-1.5 py-0.5 bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
+                C
+              </kbd>
+              <span className="text-zinc-400">Sneak</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <kbd className="px-1.5 py-0.5 bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
+                E
+              </kbd>
+              <span className="text-zinc-400">Search / Open</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <kbd className="px-1.5 py-0.5 bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
+                F
+              </kbd>
+              <span className="text-zinc-400">Light</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <kbd className="px-1.5 py-0.5 bg-amber-400 text-zinc-950 font-mono-hud text-[10px] font-bold">
+                MIC
+              </kbd>
+              <span className="text-zinc-400">Scripture</span>
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1504,7 +1504,12 @@ export class HorrorScene {
         this.creatureMesh.position.set(state.creature.x, 0, state.creature.z);
         this.creatureMesh.rotation.y = state.creature.yaw;
       }
-      if (Math.hypot(local.x - this.pos.x, local.z - this.pos.z) > 3.2) {
+      // Never rubber-band an actively walking player on slightly delayed server snapshots!
+      // Only snap on spawn (wasNull), when forced onto a Blood Chair, or on extreme desync (>10m).
+      if (
+        local.status === 'chaired' ||
+        Math.hypot(local.x - this.pos.x, local.z - this.pos.z) > 10.0
+      ) {
         this.pos.set(local.x, local.y, local.z);
       }
       // Play scream & 2-phase Grab -> Tie-to-Chair cinematic ONLY when CAUGHT/TIED (chaired), NEVER on elimination!

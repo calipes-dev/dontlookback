@@ -588,11 +588,19 @@ export class GameEngine {
     }
 
     const dist = Math.hypot(input.x - p.x, input.z - p.z);
-    const maxStep = p.status === 'downed' ? 0.55 : 2.3;
-    if (dist < maxStep && isWalkable(this.map, input.x, input.z, 0.3, this.doors)) {
-      p.x = input.x;
-      p.y = p.status === 'downed' ? 0.45 : input.y;
-      p.z = input.z;
+    // Generous step budget prevents mobile/network jitter from rejecting valid movement (eliminates rubber-banding!)
+    const maxStep = p.status === 'downed' ? 3.5 : 10.0;
+    if (dist < maxStep) {
+      if (isWalkable(this.map, input.x, input.z, 0.28, this.doors)) {
+        p.x = input.x;
+        p.y = p.status === 'downed' ? 0.45 : input.y;
+        p.z = input.z;
+      } else {
+        // Independent axis slide if corner-clipping a wall or newly toggled door
+        if (isWalkable(this.map, input.x, p.z, 0.28, this.doors)) p.x = input.x;
+        if (isWalkable(this.map, p.x, input.z, 0.28, this.doors)) p.z = input.z;
+        p.y = p.status === 'downed' ? 0.45 : input.y;
+      }
     }
 
     // Only cancel an active channel if the player deliberately walks away (>0.85m from where they started),

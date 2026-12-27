@@ -2,16 +2,27 @@ import { AudioSettings, SurfaceType } from '@shared/types';
 
 export type MusicMode = 'none' | 'menu' | 'lobby' | 'gameplay' | 'gameover';
 
+const isMobileAudioDevice = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  return (
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0 ||
+    window.matchMedia('(pointer: coarse)').matches ||
+    Math.min(window.innerWidth, window.innerHeight) <= 540
+  );
+};
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
 
   private settings: AudioSettings = {
-    masterVolume: 0.8,
-    musicVolume: 0.65,
-    sfxVolume: 0.85,
+    masterVolume: isMobileAudioDevice() ? 1.0 : 0.8,
+    musicVolume: isMobileAudioDevice() ? 0.85 : 0.65,
+    sfxVolume: isMobileAudioDevice() ? 1.0 : 0.85,
     muted: false,
   };
 
@@ -21,12 +32,28 @@ class SoundEngine {
   private rainSource: AudioBufferSourceNode | null = null;
   private rainGain: GainNode | null = null;
   private jumpscareAudio: HTMLAudioElement | null = null;
+  private jumpscareBuffer: AudioBuffer | null = null;
+  private jumpscareLoading = false;
   private chaseIntensity = 0; // 0..1
   private proximityTension = 0; // 0..1
   private nextHeartbeatAt = 0;
   private activeSfxCount = 0;
   private readonly maxConcurrentSfx = 18;
   private noiseBuffer: AudioBuffer | null = null;
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      const unlock = () => {
+        this.init();
+        if (this.ctx?.state === 'running') {
+          window.removeEventListener('touchstart', unlock);
+          window.removeEventListener('pointerdown', unlock);
+        }
+      };
+      window.addEventListener('touchstart', unlock, { passive: true });
+      window.addEventListener('pointerdown', unlock, { passive: true });
+    }
+  }
 
   public init(): void {
     if (!this.ctx) {
@@ -36,9 +63,18 @@ class SoundEngine {
       this.musicGain = this.ctx.createGain();
       this.sfxGain = this.ctx.createGain();
 
+      // Master dynamics compressor keeps loud mobile boost punchy & clean without harsh clipping
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.value = isMobileAudioDevice() ? -14 : -10;
+      this.compressor.knee.value = 18;
+      this.compressor.ratio.value = 6;
+      this.compressor.attack.value = 0.003;
+      this.compressor.release.value = 0.16;
+
       this.musicGain.connect(this.masterGain);
       this.sfxGain.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
+      this.masterGain.connect(this.compressor);
+      this.compressor.connect(this.ctx.destination);
 
       // Pre-generate 2 seconds of white noise
       const sampleRate = this.ctx.sampleRate;
@@ -48,11 +84,27 @@ class SoundEngine {
         data[i] = Math.random() * 2 - 1;
       }
 
+      this.preloadJumpscareBuffer();
       this.applySettings();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+  }
+
+  private preloadJumpscareBuffer(): void {
+    if (this.jumpscareBuffer || this.jumpscareLoading || !this.ctx) return;
+    this.jumpscareLoading = true;
+    fetch('/audio/jumpscare.mp3')
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((buf) => (buf && this.ctx ? this.ctx.decodeAudioData(buf) : null))
+      .then((decoded) => {
+        if (decoded) this.jumpscareBuffer = decoded;
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.jumpscareLoading = false;
+      });
   }
 
   public updateSettings(next: AudioSettings): void {
@@ -63,7 +115,9 @@ class SoundEngine {
   private applySettings(): void {
     if (!this.ctx || !this.masterGain || !this.musicGain || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    const master = this.settings.muted ? 0 : this.settings.masterVolume;
+    // Boost mobile gain (2.6x through master compressor) to counter tiny phone speakers & mobile mic ducking!
+    const mobileBoost = isMobileAudioDevice() ? 2.6 : 1.15;
+    const master = this.settings.muted ? 0 : this.settings.masterVolume * mobileBoost;
     this.masterGain.gain.setTargetAtTime(master, now, 0.05);
     this.musicGain.gain.setTargetAtTime(this.settings.musicVolume, now, 0.05);
     this.sfxGain.gain.setTargetAtTime(this.settings.sfxVolume, now, 0.05);
@@ -219,17 +273,31 @@ class SoundEngine {
   private playHeartbeat(volume: number): void {
     if (!this.ctx || !this.musicGain) return;
     const now = this.ctx.currentTime;
+    // Deep sub-thump
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(75, now);
-    osc.frequency.exponentialRampToValueAtTime(32, now + 0.16);
+    osc.frequency.setValueAtTime(78, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.16);
     gain.gain.setValueAtTime(volume, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.connect(gain);
     gain.connect(this.musicGain);
     osc.start(now);
     osc.stop(now + 0.2);
+
+    // Upper-bass harmonic punch so heartbeat is clearly audible on phone speakers!
+    const punch = this.ctx.createOscillator();
+    const punchGain = this.ctx.createGain();
+    punch.type = 'triangle';
+    punch.frequency.setValueAtTime(155, now);
+    punch.frequency.exponentialRampToValueAtTime(68, now + 0.12);
+    punchGain.gain.setValueAtTime(volume * 0.55, now);
+    punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    punch.connect(punchGain);
+    punchGain.connect(this.musicGain);
+    punch.start(now);
+    punch.stop(now + 0.15);
   }
 
   private createDestination(x?: number, z?: number): AudioNode | null {
@@ -238,12 +306,14 @@ class SoundEngine {
     if (x === undefined || z === undefined) {
       return this.sfxGain;
     }
+    const mobile = isMobileAudioDevice();
     const panner = this.ctx.createPanner();
-    panner.panningModel = 'HRTF';
+    // equalpower avoids HRTF 5dB attenuation on mobile phone speakers
+    panner.panningModel = mobile ? 'equalpower' : 'HRTF';
     panner.distanceModel = 'inverse';
-    panner.refDistance = 2.2;
-    panner.maxDistance = 36;
-    panner.rolloffFactor = 1.45;
+    panner.refDistance = mobile ? 3.8 : 2.4;
+    panner.maxDistance = 38;
+    panner.rolloffFactor = mobile ? 1.05 : 1.35;
     panner.positionX.value = x;
     panner.positionY.value = 1.2;
     panner.positionZ.value = z;
@@ -323,16 +393,29 @@ class SoundEngine {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(95, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + 0.22);
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.22);
 
-    gain.gain.setValueAtTime(0.65, now);
+    gain.gain.setValueAtTime(0.75, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
 
     osc.connect(gain);
     gain.connect(dest);
     osc.start(now);
     osc.stop(now + 0.26);
+
+    // Mid-low thud layer so monster footsteps cut clearly through mobile speakers
+    const mid = this.ctx.createOscillator();
+    const midGain = this.ctx.createGain();
+    mid.type = 'sine';
+    mid.frequency.setValueAtTime(195, now);
+    mid.frequency.exponentialRampToValueAtTime(78, now + 0.15);
+    midGain.gain.setValueAtTime(0.42, now);
+    midGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    mid.connect(midGain);
+    midGain.connect(dest);
+    mid.start(now);
+    mid.stop(now + 0.18);
   }
 
   public playCreatureVocal(type: 'creature_breath' | 'creature_growl' | 'creature_roar', x: number, z: number): void {
@@ -792,8 +875,16 @@ class SoundEngine {
   public playJumpscare(): void {
     this.init();
 
-    // Play the user's uploaded horror scream MP3!
-    if (!this.settings.muted && typeof Audio !== 'undefined') {
+    // Play the decoded horror scream through Web Audio (works reliably on iOS/Android & gets full mobile loudness boost!)
+    if (!this.settings.muted && this.ctx && this.sfxGain && this.jumpscareBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.jumpscareBuffer;
+      const g = this.ctx.createGain();
+      g.gain.value = isMobileAudioDevice() ? 1.45 : 1.05;
+      src.connect(g);
+      g.connect(this.sfxGain);
+      src.start(0);
+    } else if (!this.settings.muted && typeof Audio !== 'undefined') {
       try {
         if (!this.jumpscareAudio) {
           this.jumpscareAudio = new Audio('/audio/jumpscare.mp3');
@@ -802,7 +893,7 @@ class SoundEngine {
         this.jumpscareAudio.volume = Math.min(1, this.settings.masterVolume * this.settings.sfxVolume);
         void this.jumpscareAudio.play();
       } catch {
-        // Fallback to synthesized scream below
+        // Fallback to synthesized slam below
       }
     }
 

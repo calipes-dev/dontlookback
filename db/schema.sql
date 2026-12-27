@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS game_rooms (
   events_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   event_seq INTEGER NOT NULL DEFAULT 0,
   guest_actions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  host_signals JSONB NOT NULL DEFAULT '[]'::jsonb,
+  signal_seq INTEGER NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

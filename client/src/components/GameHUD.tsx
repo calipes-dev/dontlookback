@@ -22,7 +22,7 @@ import {
   Settings,
   LogOut,
   Pause,
-  RotateCcw,
+  Wifi,
 } from 'lucide-react';
 import { GeneratedMap, LocationTheme, RoomStatePayload } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
@@ -40,6 +40,7 @@ interface GameHUDProps {
   isPointerLocked: boolean;
   bannerMessage: string | null;
   isMobile: boolean;
+  pingMs: number | null;
   activeVerse: BibleVerse | null;
   verseMatchedCount: number;
   verseMismatch: boolean;
@@ -52,7 +53,6 @@ interface GameHUDProps {
   onRequestLock: () => void;
   onJoystickMove: (x: number, y: number) => void;
   onLookDelta: (dx: number, dy: number) => void;
-  onQuickLookBack: () => void;
   onToggleMobileRun: (running: boolean) => void;
   onToggleMobileCrouch: (crouching: boolean) => void;
   onInteract: () => void;
@@ -280,6 +280,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   isPointerLocked,
   bannerMessage,
   isMobile,
+  pingMs,
   activeVerse,
   verseMatchedCount,
   verseMismatch,
@@ -292,7 +293,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onRequestLock,
   onJoystickMove,
   onLookDelta,
-  onQuickLookBack,
   onToggleMobileRun,
   onToggleMobileCrouch,
   onInteract,
@@ -518,6 +518,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <Clock className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-red-400" />
               {timeStr}
             </span>
+            {pingMs !== null && (
+              <span
+                className={`inline-flex items-center gap-0.5 font-mono-hud font-bold ${
+                  pingMs <= 80
+                    ? 'text-emerald-400'
+                    : pingMs <= 160
+                    ? 'text-amber-300'
+                    : 'text-red-400'
+                }`}
+              >
+                <Wifi className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                {pingMs}ms
+              </span>
+            )}
           </div>
           <CircularRadar
             map={map}
@@ -1209,26 +1223,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 bottom: 'max(0.65rem, env(safe-area-inset-bottom))',
               }}
             >
-              {/* Top Utility Row: 180° Quick-Turn, Recharge Battery, Flashlight */}
+              {/* Top Utility Row: Recharge Battery & Flashlight */}
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onTouchStart={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onQuickLookBack();
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onQuickLookBack();
-                  }}
-                  className="w-10 h-10 rounded-full bg-[#0c0c0f]/82 border border-zinc-500/75 text-zinc-100 flex flex-col items-center justify-center text-[7px] font-bold uppercase backdrop-blur-sm active:scale-95 transition"
-                  aria-label="Look 180 degrees behind"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 text-zinc-200" />
-                  180°
-                </button>
-
                 <button
                   type="button"
                   onTouchStart={(e) => {
