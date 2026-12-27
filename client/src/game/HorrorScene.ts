@@ -225,10 +225,21 @@ export class HorrorScene {
         navigator.maxTouchPoints > 0 ||
         Math.min(window.innerWidth, window.innerHeight) <= 540);
 
-    // Disable costly MSAA on mobile GPUs for +35% higher frame rates!
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isMobileGpu,
-      powerPreference: 'high-performance',
+    // Disable costly MSAA on mobile GPUs for +35% higher frame rates, with graceful fallback if WebGL is constrained!
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: !this.isMobileGpu,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      });
+    }
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
     });
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;

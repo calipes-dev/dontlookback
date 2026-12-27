@@ -92,7 +92,11 @@ export const App: React.FC = () => {
   const clientRef = useRef<GameClient | null>(null);
 
   const [playerName, setPlayerName] = useState<string>(() => {
-    return localStorage.getItem(NAME_KEY) || `Survivor${Math.floor(100 + Math.random() * 899)}`;
+    try {
+      return localStorage.getItem(NAME_KEY) || `Survivor${Math.floor(100 + Math.random() * 899)}`;
+    } catch {
+      return `Survivor${Math.floor(100 + Math.random() * 899)}`;
+    }
   });
 
   const [settings, setSettings] = useState<GameSettings>(() => {
@@ -214,14 +218,22 @@ export const App: React.FC = () => {
 
   // Persist settings & apply to audio + voice chat + 3D renderer
   useEffect(() => {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore private-browsing storage restrictions
+    }
     soundEngine.updateSettings(settings);
     voiceChatRef.current?.setAudioOutput(settings.muted, settings.masterVolume);
     sceneRef.current?.applyQuality(settings.videoQuality);
   }, [settings]);
 
   useEffect(() => {
-    localStorage.setItem(NAME_KEY, playerName);
+    try {
+      localStorage.setItem(NAME_KEY, playerName);
+    } catch {
+      // ignore private-browsing storage restrictions
+    }
   }, [playerName]);
 
   // Initialize Unified GameClient (Vercel + Neon Serverless in production, Socket.IO in local dev) & 3D HorrorScene
@@ -584,20 +596,25 @@ export const App: React.FC = () => {
     voiceChatRef.current.setAudioOutput(settings.muted, settings.masterVolume);
 
     if (mountRef.current) {
-      sceneRef.current = new HorrorScene(mountRef.current, {
-        onSendInput: (input) => client.sendInput(input),
-        onInteract: () => client.interact(),
-        onStopInteract: () => client.stopInteract(),
-        onUseSkill: () => client.useSkill(),
-        onToggleMic: () => void handleToggleVoiceMic(),
-        onFlashlightBlind: () => client.triggerFlashlightBlind(),
-        onPromptChange: (p) => setPrompt(p),
-        onFlashlightChange: (on) => setFlashlightOn(on),
-        onPointerLockChange: (locked) => setIsPointerLocked(locked),
-        onVitalsChange: (v) => setVitals(v),
-        onSpectateTargetChange: (lbl) => setSpectateLabel(lbl),
-      });
-      sceneRef.current.applyQuality(settings.videoQuality);
+      try {
+        sceneRef.current = new HorrorScene(mountRef.current, {
+          onSendInput: (input) => client.sendInput(input),
+          onInteract: () => client.interact(),
+          onStopInteract: () => client.stopInteract(),
+          onUseSkill: () => client.useSkill(),
+          onToggleMic: () => void handleToggleVoiceMic(),
+          onFlashlightBlind: () => client.triggerFlashlightBlind(),
+          onPromptChange: (p) => setPrompt(p),
+          onFlashlightChange: (on) => setFlashlightOn(on),
+          onPointerLockChange: (locked) => setIsPointerLocked(locked),
+          onVitalsChange: (v) => setVitals(v),
+          onSpectateTargetChange: (lbl) => setSpectateLabel(lbl),
+        });
+        sceneRef.current.applyQuality(settings.videoQuality);
+      } catch (err) {
+        console.error('[HorrorScene] WebGL initialization failed:', err);
+        showBanner('3D WebGL failed to start — enable Hardware Acceleration or close extra tabs.');
+      }
     }
 
     voiceRef.current = new ScriptureVoiceEngine({

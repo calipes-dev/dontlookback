@@ -1,7 +1,5 @@
-const CACHE_NAME = 'dlb-shell-v1';
+const CACHE_NAME = 'dlb-shell-v3';
 const APP_SHELL = [
-  '/',
-  '/index.html',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -31,7 +29,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never cache realtime sockets, API routes, or cross-origin requests
+  // Never intercept realtime sockets, API routes, or cross-origin requests
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/socket.io') ||
@@ -40,21 +38,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for navigation requests so updates deploy cleanly
-  if (request.mode === 'navigate') {
+  // Always network-first for HTML navigations AND hashed JS/CSS bundles so redeploys NEVER black-screen!
+  if (request.mode === 'navigate' || url.pathname.startsWith('/assets/')) {
     event.respondWith(
       fetch(request)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
+          const contentType = res.headers.get('content-type') || '';
+          const isBadAssetHtml = url.pathname.startsWith('/assets/') && contentType.includes('text/html');
+          if (res && res.ok && !isBadAssetHtml) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
+          }
           return res;
         })
-        .catch(() => caches.match('/index.html'))
+        .catch(() => caches.match(request))
     );
     return;
   }
 
-  // Stale-while-revalidate for static assets
+  // Stale-while-revalidate only for icons, textures & static media
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request)
