@@ -24,10 +24,11 @@ import {
   Pause,
   Wifi,
 } from 'lucide-react';
-import { GeneratedMap, LocationTheme, RoomStatePayload } from '@shared/types';
+import { GeneratedMap, LocationTheme, RoomStatePayload, SkillCheckOutcome } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
 import { BibleVerse } from '@shared/bibleVerses';
 import { worldToGrid } from '@shared/mapGenerator';
+import { soundEngine } from '../audio/SoundEngine';
 import type { PlayerVitals } from '../game/HorrorScene';
 
 interface GameHUDProps {
@@ -51,14 +52,17 @@ interface GameHUDProps {
   bonkFlash?: boolean;
   timeUpJumpscare?: boolean;
   spectateLabel?: string | null;
+  speakingIds?: string[];
   onEnableMic: () => void;
   onTapReciteWord?: () => void;
+  onSkillCheck?: (outcome: SkillCheckOutcome) => void;
   onRequestLock: () => void;
   onJoystickMove: (x: number, y: number) => void;
   onLookDelta: (dx: number, dy: number) => void;
   onToggleMobileRun: (running: boolean) => void;
   onToggleMobileCrouch: (crouching: boolean) => void;
   onInteract: () => void;
+  onInteractStop?: () => void;
   onUseSkill: () => void;
   onToggleFlashlight: () => void;
   onRechargeBattery: () => void;
@@ -144,7 +148,7 @@ const CircularRadar: React.FC<{
     const now = performance.now();
     const prev = lastDrawRef.current;
     if (
-      now - prev.t < 110 &&
+      now - prev.t < (compact ? 170 : 110) &&
       Math.hypot(playerX - prev.x, playerZ - prev.z) < 0.35 &&
       Math.abs(playerYaw - prev.yaw) < 0.1
     ) {
@@ -264,8 +268,8 @@ const CircularRadar: React.FC<{
 
   return (
     <div
-      className={`relative rounded-full overflow-hidden border border-white/25 backdrop-blur-md shadow-[0_0_24px_rgba(0,0,0,0.65)] ${
-        compact ? 'w-[64px] h-[64px]' : 'w-24 h-24 sm:w-28 sm:h-28'
+      className={`relative rounded-full overflow-hidden border border-white/25 shadow-[0_0_20px_rgba(0,0,0,0.65)] ${
+        compact ? 'w-[62px] h-[62px] bg-black/70' : 'w-24 h-24 sm:w-28 sm:h-28 backdrop-blur-md'
       }`}
     >
       <canvas ref={canvasRef} width={116} height={116} className="w-full h-full" />
@@ -294,14 +298,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   bonkFlash = false,
   timeUpJumpscare = false,
   spectateLabel = null,
+  speakingIds = [],
   onEnableMic,
   onTapReciteWord,
+  onSkillCheck,
   onRequestLock,
   onJoystickMove,
   onLookDelta,
   onToggleMobileRun,
   onToggleMobileCrouch,
   onInteract,
+  onInteractStop,
   onUseSkill,
   onToggleFlashlight,
   onRechargeBattery,
@@ -357,21 +364,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const skillReady = (local?.skillCooldown ?? 0) <= 0.05;
   const skillLabel = roleInfo.skillName.split(' ')[0].toUpperCase();
 
-  // Derive a crisp short label for the mobile primary USE button based on current prompt
-  const mobileActionLabel = (() => {
-    if (!prompt) return 'USE';
-    const up = prompt.toUpperCase();
-    if (up.includes('RESCUE')) return 'RESCUE';
-    if (up.includes('REVIVE')) return 'REVIVE';
-    if (up.includes('PALLET')) return 'PALLET';
-    if (up.includes('SHRINE')) return 'SHRINE';
-    if (up.includes('ESCAPE')) return 'ESCAPE';
-    if (up.includes('UNLOCK')) return 'GATE';
-    if (up.includes('HIDE')) return 'HIDE';
-    if (up.includes('DOOR')) return 'DOOR';
-    if (up.includes('OPEN')) return 'OPEN';
-    return 'USE';
-  })();
+  // 5-second match start countdown visual & audio cue
+  const countdownNum = Math.ceil(room.startCountdown ?? 0);
+  const [showGoFlash, setShowGoFlash] = useState(false);
+  const prevCountdownRef = useRef<number>(0);
+
+  useEffect(() => {
+    const prev = prevCountdownRef.current;
+    if (countdownNum > 0 && countdownNum !== prev) {
+      soundEngine.playCountdownTick(false);
+    } else if (prev > 0 && countdownNum === 0) {
+      soundEngine.playCountdownTick(true);
+      setShowGoFlash(true);
+      const t = window.setTimeout(() => setShowGoFlash(false), 950);
+      prevCountdownRef.current = countdownNum;
+      return () => window.clearTimeout(t);
+    }
+    prevCountdownRef.current = countdownNum;
+  }, [countdownNum]);
 
   // Mobile joystick & look state
   const [joyOffset, setJoyOffset] = useState({ x: 0, y: 0 });
@@ -380,6 +390,122 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [mobileRunActive, setMobileRunActive] = useState(false);
   const [mobileCrouchActive, setMobileCrouchActive] = useState(false);
   const [mobilePauseOpen, setMobilePauseOpen] = useState(false);
+  const [holdingInteractUi, setHoldingInteractUi] = useState(false);
+  const holdingInteractRef = useRef(false);
+
+  const startHoldInteract = () => {
+    if (holdingInteractRef.current) return;
+    holdingInteractRef.current = true;
+    setHoldingInteractUi(true);
+    onInteract();
+  };
+
+  const stopHoldInteract = () => {
+    if (!holdingInteractRef.current) return;
+    holdingInteractRef.current = false;
+    setHoldingInteractUi(false);
+    onInteractStop?.();
+  };
+
+  // Automatically turn OFF the mobile Run button when stamina runs out!
+  useEffect(() => {
+    if (isMobile && mobileRunActive && (vitals.isExhausted || vitals.stamina <= 2)) {
+      setMobileRunActive(false);
+      onToggleMobileRun(false);
+    }
+  }, [isMobile, mobileRunActive, vitals.isExhausted, vitals.stamina, onToggleMobileRun]);
+
+  // 1-Tap Calibration Skill Check Ring (triggers every ~11-16s while cleansing a Shrine or unlocking a Gate!)
+  const isCalibrating =
+    local?.status === 'alive' &&
+    Boolean(local.actionLabel) &&
+    (local.actionLabel!.startsWith('Cleansing') || local.actionLabel!.startsWith('Unlocking'));
+
+  const [skillCheck, setSkillCheck] = useState<{
+    angle: number; // 0..360 current needle angle
+    zoneStart: number; // start of white Good zone
+    zoneSize: number; // total Good zone size (48 deg)
+    greatStart: number; // start of gold Great zone (15 deg)
+    greatSize: number;
+  } | null>(null);
+  const skillCheckRef = useRef(skillCheck);
+  skillCheckRef.current = skillCheck;
+
+  const triggerSkillCheckAttempt = () => {
+    const sc = skillCheckRef.current;
+    if (!sc) return;
+    setSkillCheck(null);
+    let outcome: SkillCheckOutcome = 'miss';
+    if (sc.angle >= sc.greatStart && sc.angle <= sc.greatStart + sc.greatSize) {
+      outcome = 'great';
+    } else if (sc.angle >= sc.zoneStart && sc.angle <= sc.zoneStart + sc.zoneSize) {
+      outcome = 'good';
+    }
+    soundEngine.playSkillCheck(outcome);
+    onSkillCheck?.(outcome);
+  };
+
+  useEffect(() => {
+    if (!isCalibrating) {
+      setSkillCheck(null);
+      return;
+    }
+    let timerId: number | null = null;
+    const scheduleNext = () => {
+      const delay = 9500 + Math.random() * 5500;
+      timerId = window.setTimeout(() => {
+        if (!skillCheckRef.current) {
+          const zoneStart = 120 + Math.floor(Math.random() * 145);
+          setSkillCheck({
+            angle: 0,
+            zoneStart,
+            zoneSize: 52,
+            greatStart: zoneStart + 4,
+            greatSize: 16,
+          });
+        }
+        scheduleNext();
+      }, delay);
+    };
+    scheduleNext();
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [isCalibrating]);
+
+  useEffect(() => {
+    if (!skillCheck) return;
+    let raf = 0;
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      setSkillCheck((prev) => {
+        if (!prev) return null;
+        const nextAngle = prev.angle + dt * 255; // smooth 1.4s sweep
+        if (nextAngle >= 360) {
+          soundEngine.playSkillCheck('miss');
+          onSkillCheck?.('miss');
+          return null;
+        }
+        return { ...prev, angle: nextAngle };
+      });
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        triggerSkillCheckAttempt();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [Boolean(skillCheck)]);
   const joyTouchId = useRef<number | null>(null);
   const joyCenter = useRef({ x: 0, y: 0 });
   const lookTouchId = useRef<number | null>(null);
@@ -476,6 +602,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               'radial-gradient(circle, rgba(220,38,38,0.18) 25%, rgba(153,27,27,0.72) 75%, rgba(69,10,10,0.94) 100%)',
           }}
         />
+      )}
+
+      {/* 5-SECOND MATCH START COUNTDOWN OVERLAY */}
+      {(countdownNum > 0 || showGoFlash) && !timeUpJumpscare && (
+        <div className="fixed inset-0 z-30 pointer-events-none flex flex-col items-center justify-center">
+          <div className="px-6 sm:px-10 py-4 sm:py-6 rounded-2xl bg-black/65 border border-red-600/50 backdrop-blur-sm text-center shadow-[0_0_60px_rgba(0,0,0,0.9)]">
+            {countdownNum > 0 ? (
+              <>
+                <p className="text-[10px] sm:text-xs font-mono-hud font-bold uppercase tracking-[0.35em] text-zinc-300">
+                  THE HUNT BEGINS IN
+                </p>
+                <div
+                  key={countdownNum}
+                  className="font-horror text-6xl sm:text-8xl font-black text-red-500 drop-shadow-[0_0_26px_rgba(239,68,68,0.85)] leading-none mt-1 animate-pulse"
+                >
+                  {countdownNum}
+                </div>
+                <p className="text-[10px] sm:text-xs text-zinc-400 mt-1.5 tracking-widest uppercase">
+                  Look around &bull; Cleanse 5 Shrines
+                </p>
+              </>
+            ) : (
+              <div className="font-horror text-4xl sm:text-6xl font-black tracking-[0.22em] text-amber-300 drop-shadow-[0_0_24px_rgba(251,191,36,0.85)]">
+                SURVIVE!
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* GLOBAL "TIME'S UP — YOU ALL GET KILLED" FULL-SCREEN JUMPSCARE */}
@@ -592,15 +746,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           }`}
         >
           <div
-            className={`flex items-center gap-1.5 rounded-full bg-black/50 border border-white/15 backdrop-blur-sm font-semibold text-zinc-100 whitespace-nowrap ${
-              isMobile ? 'px-2.5 py-0.5 text-[10px]' : 'px-3.5 py-1 text-xs sm:text-sm gap-2.5'
+            className={`flex items-center gap-1.5 rounded-full bg-black/65 border border-white/15 font-semibold text-zinc-100 whitespace-nowrap ${
+              isMobile ? 'px-2.5 py-0.5 text-[10px]' : 'px-3.5 py-1 text-xs sm:text-sm gap-2.5 backdrop-blur-sm'
             }`}
           >
             <span
               className={`rounded-full shadow-[0_0_10px_currentColor] shrink-0 ${
                 isMobile ? 'w-2 h-2' : 'w-2.5 h-2.5'
               } ${
-                anyGateOpen
+                anyGateOpen || room.hatch?.isOpen
                   ? 'bg-emerald-400 text-emerald-400'
                   : room.gatesPowered
                   ? 'bg-amber-400 text-amber-400'
@@ -608,7 +762,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               }`}
             />
             <span>
-              {anyGateOpen
+              {room.hatch?.isOpen
+                ? 'Secret Hatch Open!'
+                : anyGateOpen
                 ? 'Exit Gate Open — Escape!'
                 : room.gatesPowered
                 ? 'Exit Gates Powered'
@@ -617,42 +773,39 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-1.5">
-            <button
-              type="button"
-              onClick={onEnableMic}
-              className={`pointer-events-auto inline-flex items-center gap-1 rounded-full border font-semibold uppercase tracking-wider cursor-pointer transition ${
-                isMobile ? 'px-2 py-0.5 text-[9px]' : 'px-2.5 py-0.5 text-[10px] gap-1.5'
-              } ${
-                micStatus === 'listening'
-                  ? 'bg-emerald-950/75 border-emerald-500/60 text-emerald-200'
-                  : micStatus === 'unsupported'
-                  ? 'bg-amber-950/80 border-amber-500/65 text-amber-200'
-                  : 'bg-red-950/80 border-red-600/70 text-red-200'
-              }`}
-            >
-              {micStatus === 'listening' ? (
-                <Mic className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-              ) : (
-                <MicOff className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-              )}
-              <span>
-                {micStatus === 'listening'
-                  ? 'Mic On'
-                  : micStatus === 'denied'
-                  ? 'Mic Blocked'
-                  : micStatus === 'unsupported'
-                  ? 'Tap Pray'
-                  : 'Tap Mic'}
-              </span>
-              {micStatus === 'listening' && (
-                <span className="w-4 h-1 rounded-full bg-zinc-900 overflow-hidden">
-                  <span
-                    className="block h-full bg-emerald-400"
-                    style={{ width: `${Math.round(micLevel * 100)}%` }}
-                  />
+            {/* Desktop Mic Pill stays top-center; Mobile Mic Pill moves to Left-Center edge! */}
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={onEnableMic}
+                className={`pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-semibold uppercase tracking-wider cursor-pointer transition ${
+                  micStatus === 'listening'
+                    ? 'bg-emerald-950/75 border-emerald-500/60 text-emerald-200'
+                    : micStatus === 'unsupported'
+                    ? 'bg-amber-950/80 border-amber-500/65 text-amber-200'
+                    : 'bg-red-950/80 border-red-600/70 text-red-200'
+                }`}
+              >
+                {micStatus === 'listening' ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                <span>
+                  {micStatus === 'listening'
+                    ? 'Mic On'
+                    : micStatus === 'denied'
+                    ? 'Mic Blocked'
+                    : micStatus === 'unsupported'
+                    ? 'Tap Pray'
+                    : 'Tap Mic'}
                 </span>
-              )}
-            </button>
+                {micStatus === 'listening' && (
+                  <span className="w-4 h-1 rounded-full bg-zinc-900 overflow-hidden">
+                    <span
+                      className="block h-full bg-emerald-400"
+                      style={{ width: `${Math.round(micLevel * 100)}%` }}
+                    />
+                  </span>
+                )}
+              </button>
+            )}
 
             {room.creature.revealTimer > 0 && (
               <span
@@ -669,84 +822,141 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         </div>
 
-        {/* TOP-RIGHT: 4-Survivor Squad Portraits with Role Color, [AI] Tag & Single Half-Heart Meter */}
-        <div
-          className={`flex items-start drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] shrink-0 ${
-            isMobile ? 'gap-1' : 'gap-2 sm:gap-3'
-          }`}
-        >
-          {room.players.slice(0, 4).map((p) => {
-            const pRole = SURVIVOR_ROLES[p.role];
-            return (
-              <div
-                key={p.id}
-                className={`flex flex-col items-center text-center ${
-                  isMobile ? 'w-10' : 'w-14 sm:w-16'
-                }`}
-              >
+        {/* TOP-RIGHT: 4-Survivor Squad Portraits + (Mobile) Vitals Strip directly underneath! */}
+        <div className="flex flex-col items-end gap-1 shrink-0 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+          <div className={`flex items-start ${isMobile ? 'gap-1' : 'gap-2 sm:gap-3'}`}>
+            {room.players.slice(0, 4).map((p) => {
+              const pRole = SURVIVOR_ROLES[p.role];
+              const isSpeaking = speakingIds.includes(p.id);
+              return (
                 <div
-                  className={`relative rounded-full flex items-center justify-center border-2 backdrop-blur-sm ${
-                    isMobile ? 'w-7 h-7' : 'w-9 h-9 sm:w-11 sm:h-11'
-                  } ${
-                    p.status === 'eliminated'
-                      ? 'bg-red-950/80 border-red-700 text-red-500'
-                      : p.status === 'chaired' || p.status === 'downed'
-                      ? 'bg-red-950/85 border-red-500 text-red-300 animate-pulse'
-                      : p.status === 'escaped'
-                      ? 'bg-emerald-950/70 border-emerald-500 text-emerald-300'
-                      : 'bg-zinc-900/65 text-zinc-100'
+                  key={p.id}
+                  className={`flex flex-col items-center text-center ${
+                    isMobile ? 'w-10' : 'w-14 sm:w-16'
                   }`}
-                  style={
-                    p.status === 'alive' ? { borderColor: pRole.color } : undefined
-                  }
                 >
-                  {p.status === 'eliminated' ? (
-                    <Skull className={isMobile ? 'w-3.5 h-3.5' : 'w-5 h-5'} />
-                  ) : p.status === 'chaired' ? (
-                    <span className={`font-mono-hud font-bold text-red-300 ${isMobile ? 'text-[9px]' : 'text-xs'}`}>
-                      {Math.ceil(p.chairTimer)}s
+                  <div
+                    className={`relative rounded-full flex items-center justify-center border-2 ${
+                      isMobile ? 'w-7 h-7 bg-zinc-900/80' : 'w-9 h-9 sm:w-11 sm:h-11 backdrop-blur-sm'
+                    } ${
+                      p.status === 'eliminated'
+                        ? 'bg-red-950/80 border-red-700 text-red-500'
+                        : p.status === 'chaired' || p.status === 'downed'
+                        ? 'bg-red-950/85 border-red-500 text-red-300 animate-pulse'
+                        : p.status === 'escaped'
+                        ? 'bg-emerald-950/70 border-emerald-500 text-emerald-300'
+                        : 'bg-zinc-900/75 text-zinc-100'
+                    } ${isSpeaking ? 'ring-2 ring-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : ''}`}
+                    style={
+                      p.status === 'alive' ? { borderColor: pRole.color } : undefined
+                    }
+                  >
+                    {p.status === 'eliminated' ? (
+                      <Skull className={isMobile ? 'w-3.5 h-3.5' : 'w-5 h-5'} />
+                    ) : p.status === 'chaired' ? (
+                      <span className={`font-mono-hud font-bold text-red-300 ${isMobile ? 'text-[9px]' : 'text-xs'}`}>
+                        {Math.ceil(p.chairTimer)}s
+                      </span>
+                    ) : p.status === 'downed' ? (
+                      <span className={`font-mono-hud font-bold text-red-300 ${isMobile ? 'text-[7px]' : 'text-[10px]'}`}>
+                        DOWN
+                      </span>
+                    ) : p.status === 'escaped' ? (
+                      <ShieldCheck className={isMobile ? 'w-3.5 h-3.5' : 'w-5 h-5'} />
+                    ) : (
+                      <User className={isMobile ? 'w-3.5 h-3.5' : 'w-5 h-5'} style={{ color: pRole.color }} />
+                    )}
+
+                    {p.isBot && (
+                      <span className="absolute -top-1 -right-1 px-0.5 rounded bg-zinc-950 border border-zinc-600 text-[6px] sm:text-[7px] font-mono-hud font-bold text-zinc-300">
+                        AI
+                      </span>
+                    )}
+                    {isSpeaking && !p.isBot && (
+                      <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border border-zinc-950 flex items-center justify-center">
+                        <Mic className="w-2 h-2 text-zinc-950" />
+                      </span>
+                    )}
+                  </div>
+
+                  <span
+                    className={`mt-0.5 font-semibold text-zinc-100 truncate w-full ${
+                      isMobile ? 'text-[8px] leading-tight' : 'text-[10px] mt-1'
+                    }`}
+                  >
+                    {p.name.replace(' [AI]', '')}
+                  </span>
+                  {!isMobile && (
+                    <span
+                      className="text-[8px] font-bold uppercase tracking-wider"
+                      style={{ color: pRole.color }}
+                    >
+                      {pRole.title}
                     </span>
-                  ) : p.status === 'downed' ? (
-                    <span className={`font-mono-hud font-bold text-red-300 ${isMobile ? 'text-[7px]' : 'text-[10px]'}`}>
-                      DOWN
-                    </span>
-                  ) : p.status === 'escaped' ? (
-                    <ShieldCheck className={isMobile ? 'w-3.5 h-3.5' : 'w-5 h-5'} />
-                  ) : (
-                    <User className={isMobile ? 'w-3.5 h-3.5' : 'w-5 h-5'} style={{ color: pRole.color }} />
                   )}
 
-                  {p.isBot && (
-                    <span className="absolute -top-1 -right-1 px-0.5 rounded bg-zinc-950 border border-zinc-600 text-[6px] sm:text-[7px] font-mono-hud font-bold text-zinc-300">
-                      AI
-                    </span>
+                  {(p.status === 'alive' || p.status === 'downed') && (
+                    <div className="mt-0.5 flex items-center justify-center">
+                      <SingleHeartIcon hearts={p.hearts} size={isMobile ? 11 : 14} />
+                    </div>
                   )}
                 </div>
+              );
+            })}
+          </div>
 
-                <span
-                  className={`mt-0.5 font-semibold text-zinc-100 truncate w-full ${
-                    isMobile ? 'text-[8px] leading-tight' : 'text-[10px] mt-1'
+          {/* MOBILE VITALS STRIP: Heart, Heartbeat (QUIET/CLOSE/RUN!), Stamina & Water/Mud directly BELOW Player Status! */}
+          {isMobile && local && canMove && (
+            <div className="flex flex-wrap items-center justify-end gap-1 mt-0.5 pointer-events-none">
+              <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-black/75 border border-white/20">
+                <SingleHeartIcon hearts={local.hearts} size={12} />
+                <Heart
+                  className={`w-3 h-3 fill-current ${
+                    heartbeatTier === 'RUN!'
+                      ? 'text-red-500'
+                      : heartbeatTier === 'CLOSE'
+                      ? 'text-fuchsia-400'
+                      : heartbeatTier === 'FAINT'
+                      ? 'text-purple-300'
+                      : 'text-zinc-400'
                   }`}
-                >
-                  {p.name.replace(' [AI]', '')}
+                  style={{
+                    animation: heartbeatTier === 'QUIET' ? 'none' : `pulse ${pulseMs} infinite`,
+                  }}
+                />
+                <span className="font-mono-hud text-[8px] font-bold text-zinc-200 uppercase">
+                  {heartbeatTier}
                 </span>
-                {!isMobile && (
-                  <span
-                    className="text-[8px] font-bold uppercase tracking-wider"
-                    style={{ color: pRole.color }}
-                  >
-                    {pRole.title}
-                  </span>
-                )}
-
-                {(p.status === 'alive' || p.status === 'downed') && (
-                  <div className="mt-0.5 flex items-center justify-center">
-                    <SingleHeartIcon hearts={p.hearts} size={isMobile ? 11 : 14} />
-                  </div>
-                )}
+                <div className="w-11 h-1.5 rounded-full bg-zinc-900 border border-white/15 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-100 ${
+                      vitals.isExhausted ? 'bg-red-500' : 'bg-amber-300'
+                    }`}
+                    style={{ width: `${vitals.stamina}%` }}
+                  />
+                </div>
               </div>
-            );
-          })}
+
+              {(vitals.surface === 'mud' || vitals.surface === 'water') && (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-950/90 border border-sky-500/65 text-sky-200 font-mono-hud text-[8px] uppercase">
+                  <Droplets className="w-2.5 h-2.5" />
+                  {vitals.surface === 'mud' ? 'Mud' : 'Water'}
+                </span>
+              )}
+
+              {local.speedBoostTimer > 0 && (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-950/90 border border-amber-400 text-amber-200 font-mono-hud text-[8px] font-bold uppercase animate-pulse">
+                  <Wind className="w-2.5 h-2.5" /> +34%
+                </span>
+              )}
+
+              {local.decodeBoostTimer > 0 && (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-950/90 border border-sky-400 text-sky-200 font-mono-hud text-[8px] font-bold uppercase">
+                  <Sparkles className="w-2.5 h-2.5" /> +45%
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -862,14 +1072,104 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* CENTER INTERACTION PROMPT (Desktop ONLY — hidden on mobile because the bottom-right Hand button handles actions!) */}
-      {!isMobile && local?.status === 'alive' && prompt && (
-        <div className="absolute top-[56%] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/75 border border-white/35 text-zinc-100 text-xs font-semibold uppercase tracking-wider shadow-2xl backdrop-blur-sm">
-          <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
-            E
-          </kbd>
-          <span>{prompt.replace(/^\[E\]\s*/i, '')}</span>
-        </div>
+      {/* CALIBRATION SKILL CHECK RING (Shrines & Exit Gates — Space on Desktop / 1-Tap on Mobile!) */}
+      {skillCheck && local?.status === 'alive' && (
+        <button
+          type="button"
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerSkillCheckAttempt();
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            triggerSkillCheckAttempt();
+          }}
+          className="pointer-events-auto fixed top-[42%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center cursor-pointer active:scale-95"
+          aria-label="Calibration Skill Check"
+        >
+          <svg viewBox="0 0 120 120" className="w-full h-full drop-shadow-[0_0_18px_rgba(0,0,0,0.95)]">
+            <circle cx="60" cy="60" r="46" fill="rgba(9,9,11,0.72)" stroke="rgba(255,255,255,0.22)" strokeWidth="7" />
+            {/* White Good Zone arc */}
+            <circle
+              cx="60"
+              cy="60"
+              r="46"
+              fill="none"
+              stroke="#e4e4e7"
+              strokeWidth="8"
+              strokeDasharray={`${(skillCheck.zoneSize / 360) * 289} 289`}
+              transform={`rotate(${skillCheck.zoneStart - 90} 60 60)`}
+            />
+            {/* Gold Great Zone arc */}
+            <circle
+              cx="60"
+              cy="60"
+              r="46"
+              fill="none"
+              stroke="#fbbf24"
+              strokeWidth="9"
+              strokeDasharray={`${(skillCheck.greatSize / 360) * 289} 289`}
+              transform={`rotate(${skillCheck.greatStart - 90} 60 60)`}
+            />
+            {/* Sweeping Crimson/White Needle */}
+            <line
+              x1="60"
+              y1="60"
+              x2="60"
+              y2="10"
+              stroke="#ef4444"
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              transform={`rotate(${skillCheck.angle} 60 60)`}
+            />
+            <circle cx="60" cy="60" r="5" fill="#fafafa" />
+          </svg>
+          <span className="absolute bottom-2 text-[9px] sm:text-[10px] font-mono-hud font-bold uppercase tracking-widest text-amber-300 bg-black/80 px-2 py-0.5 rounded">
+            {isMobile ? 'TAP!' : 'SPACE'}
+          </span>
+        </button>
+      )}
+
+      {/* CENTER INTERACTION GUIDE: Clean Hand-in-Circle indicator (no HOLD E text!) */}
+      {local?.status === 'alive' && prompt && !skillCheck && (
+        <button
+          type="button"
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            startHoldInteract();
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            stopHoldInteract();
+          }}
+          onTouchCancel={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            stopHoldInteract();
+          }}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            startHoldInteract();
+          }}
+          onMouseUp={(e) => {
+            e.stopPropagation();
+            stopHoldInteract();
+          }}
+          onMouseLeave={() => stopHoldInteract()}
+          className={`pointer-events-auto absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex items-center justify-center rounded-full border-2 transition select-none cursor-pointer ${
+            isMobile ? 'top-[44%] w-12 h-12' : 'top-[54%] w-14 h-14'
+          } ${
+            holdingInteractUi
+              ? 'bg-amber-500/35 border-amber-300 shadow-[0_0_26px_rgba(251,191,36,0.85)] scale-95'
+              : 'bg-black/70 border-amber-400/90 shadow-[0_0_22px_rgba(251,191,36,0.45)] animate-pulse'
+          }`}
+          aria-label="Action available"
+        >
+          <Hand className={isMobile ? 'w-6 h-6 text-amber-300' : 'w-7 h-7 text-amber-300'} />
+        </button>
       )}
 
       {/* KNOCKED DOWN (0 HEART) CRAWL BANNER */}
@@ -1045,12 +1345,30 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
 
               <button
-                onClick={onInteract}
-                className="relative w-16 h-16 rounded-full bg-red-950/80 hover:bg-red-900/90 border-2 border-red-400/80 flex flex-col items-center justify-center text-white cursor-pointer transition shadow-[0_0_20px_rgba(220,38,38,0.4)] backdrop-blur-sm"
-                title="Cleanse / Pallet / Revive / Rescue [E]"
+                type="button"
+                onMouseDown={startHoldInteract}
+                onMouseUp={stopHoldInteract}
+                onMouseLeave={stopHoldInteract}
+                onTouchStart={(e) => {
+                  e.preventDefault();
+                  startHoldInteract();
+                }}
+                onTouchEnd={(e) => {
+                  e.preventDefault();
+                  stopHoldInteract();
+                }}
+                onTouchCancel={(e) => {
+                  e.preventDefault();
+                  stopHoldInteract();
+                }}
+                className={`relative w-16 h-16 rounded-full border-2 flex flex-col items-center justify-center text-white cursor-pointer transition backdrop-blur-sm select-none ${
+                  holdingInteractUi
+                    ? 'bg-red-800/95 border-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.65)] scale-95'
+                    : 'bg-red-950/80 hover:bg-red-900/90 border-red-400/80 shadow-[0_0_20px_rgba(220,38,38,0.4)]'
+                }`}
+                title="Interact [E]"
               >
-                <Hand className="w-5 h-5 text-amber-300" />
-                <span className="font-mono-hud text-[9px] uppercase font-bold mt-0.5">USE</span>
+                <Hand className="w-6 h-6 text-amber-300" />
                 <span className="absolute -bottom-4 font-mono-hud text-[9px] text-zinc-300">[E]</span>
               </button>
             </div>
@@ -1096,8 +1414,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* In-Game ESC Pause Menu (Desktop when unlocked OR Mobile when Pause tapped) */}
-      {((!isMobile && !isPointerLocked && canMove) || (isMobile && mobilePauseOpen)) && (
+      {/* In-Game ESC Pause Menu (Desktop when unlocked & after 5s countdown OR Mobile when Pause tapped) */}
+      {((!isMobile && !isPointerLocked && canMove && countdownNum <= 0) || (isMobile && mobilePauseOpen)) && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-sm pointer-events-auto p-3 sm:p-4">
           <div className="w-full max-w-sm max-h-[92dvh] overflow-y-auto rounded-2xl bg-zinc-950/95 border border-zinc-700/80 shadow-[0_0_60px_rgba(0,0,0,0.95)] p-4 sm:p-6 text-center">
             <h3 className="font-horror text-xl sm:text-2xl font-black tracking-[0.2em] text-zinc-100 mb-0.5 sm:mb-1">
@@ -1169,64 +1487,39 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             className="absolute top-14 right-0 bottom-0 w-1/2 z-10 pointer-events-auto"
           />
 
-          {/* Compact Mobile Vitals Strip: 1-Heart, Heartbeat, Stamina Bar & Active Buffs */}
-          <div
-            className="absolute z-20 flex flex-col items-start gap-1 pointer-events-none"
-            style={{
-              left: 'max(0.75rem, env(safe-area-inset-left))',
-              bottom: 'calc(max(0.75rem, env(safe-area-inset-bottom)) + 6.35rem)',
+          {/* MOBILE LEFT-CENTER MIC / VOICE CHAT BUTTON */}
+          <button
+            type="button"
+            onTouchStart={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onEnableMic();
             }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onEnableMic();
+            }}
+            style={{ left: 'max(0.65rem, env(safe-area-inset-left))' }}
+            className={`pointer-events-auto fixed top-1/2 -translate-y-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[9px] font-bold uppercase tracking-wider shadow-lg active:scale-95 transition ${
+              micStatus === 'listening'
+                ? 'bg-emerald-950/90 border-emerald-400 text-emerald-200'
+                : micStatus === 'unsupported'
+                ? 'bg-amber-950/90 border-amber-400 text-amber-200'
+                : 'bg-red-950/90 border-red-500 text-red-200'
+            }`}
+            aria-label="Toggle Voice Mic"
           >
-            <div className="flex flex-wrap items-center gap-1">
-              <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-black/75 border border-white/20 backdrop-blur-sm">
-                <SingleHeartIcon hearts={local.hearts} size={13} />
-                <Heart
-                  className={`w-3.5 h-3.5 fill-current ${
-                    heartbeatTier === 'RUN!'
-                      ? 'text-red-500'
-                      : heartbeatTier === 'CLOSE'
-                      ? 'text-fuchsia-400'
-                      : heartbeatTier === 'FAINT'
-                      ? 'text-purple-300'
-                      : 'text-zinc-400'
-                  }`}
-                  style={{
-                    animation: heartbeatTier === 'QUIET' ? 'none' : `pulse ${pulseMs} infinite`,
-                  }}
-                />
-                <span className="font-mono-hud text-[8px] font-bold text-zinc-200 uppercase">
-                  {heartbeatTier}
-                </span>
-                <div className="w-12 h-1.5 rounded-full bg-zinc-900 border border-white/15 overflow-hidden ml-0.5">
-                  <div
-                    className={`h-full transition-all duration-100 ${
-                      vitals.isExhausted ? 'bg-red-500' : 'bg-amber-300'
-                    }`}
-                    style={{ width: `${vitals.stamina}%` }}
-                  />
-                </div>
-              </div>
-
-              {(vitals.surface === 'mud' || vitals.surface === 'water') && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-950/85 border border-sky-500/60 text-sky-200 font-mono-hud text-[8px] uppercase">
-                  <Droplets className="w-2.5 h-2.5" />
-                  {vitals.surface === 'mud' ? 'Mud' : 'Water'}
-                </span>
-              )}
-
-              {local.speedBoostTimer > 0 && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-950/90 border border-amber-400 text-amber-200 font-mono-hud text-[8px] font-bold uppercase animate-pulse">
-                  <Wind className="w-2.5 h-2.5" /> +32%
-                </span>
-              )}
-
-              {local.decodeBoostTimer > 0 && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-950/90 border border-sky-400 text-sky-200 font-mono-hud text-[8px] font-bold uppercase">
-                  <Sparkles className="w-2.5 h-2.5" /> +40%
-                </span>
-              )}
-            </div>
-          </div>
+            {micStatus === 'listening' ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+            <span>
+              {micStatus === 'listening'
+                ? 'Mic On'
+                : micStatus === 'denied'
+                ? 'Blocked'
+                : micStatus === 'unsupported'
+                ? 'Pray'
+                : 'Mic Off'}
+            </span>
+          </button>
 
           {/* Floating Virtual Movement Joystick */}
           <div
@@ -1279,7 +1572,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     e.stopPropagation();
                     onRechargeBattery();
                   }}
-                  className="w-10 h-10 rounded-full bg-[#0c0c0f]/82 border border-emerald-500/55 text-emerald-300 flex flex-col items-center justify-center text-[7px] font-bold uppercase backdrop-blur-sm active:scale-95 transition"
+                  className="w-10 h-10 rounded-full bg-[#0c0c0f]/88 border border-emerald-500/55 text-emerald-300 flex flex-col items-center justify-center text-[7px] font-bold uppercase active:scale-95 transition"
                   aria-label="Recharge Battery and Stamina"
                 >
                   <BatteryCharging className="w-3.5 h-3.5" />
@@ -1297,7 +1590,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     e.stopPropagation();
                     onToggleFlashlight();
                   }}
-                  className={`w-11 h-11 rounded-full border flex flex-col items-center justify-center text-[7px] font-bold uppercase backdrop-blur-sm active:scale-95 transition ${
+                  className={`w-11 h-11 rounded-full border flex flex-col items-center justify-center text-[7px] font-bold uppercase active:scale-95 transition ${
                     flashlightOn
                       ? 'bg-amber-900/85 border-amber-400 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
                       : 'bg-[#0c0c0f]/82 border-zinc-600 text-zinc-300'
@@ -1322,7 +1615,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     e.stopPropagation();
                     onUseSkill();
                   }}
-                  className={`w-12 h-12 rounded-full border-2 flex flex-col items-center justify-center text-[7px] font-bold uppercase backdrop-blur-sm active:scale-95 transition ${
+                  className={`w-12 h-12 rounded-full border-2 flex flex-col items-center justify-center text-[7px] font-bold uppercase active:scale-95 transition ${
                     skillReady
                       ? 'bg-zinc-950/90 text-white shadow-[0_0_14px_rgba(251,191,36,0.3)]'
                       : 'bg-[#0c0c0f]/80 border-zinc-600 text-zinc-400'
@@ -1359,7 +1652,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     }
                     onToggleMobileCrouch(next);
                   }}
-                  className={`w-11 h-11 rounded-full border flex flex-col items-center justify-center text-[7px] font-bold uppercase backdrop-blur-sm active:scale-95 transition ${
+                  className={`w-11 h-11 rounded-full border flex flex-col items-center justify-center text-[7px] font-bold uppercase active:scale-95 transition ${
                     mobileCrouchActive
                       ? 'bg-emerald-900/90 border-emerald-400 text-white shadow-[0_0_12px_rgba(52,211,153,0.4)]'
                       : 'bg-[#0c0c0f]/82 border-zinc-600 text-zinc-200'
@@ -1393,7 +1686,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     }
                     onToggleMobileRun(next);
                   }}
-                  className={`w-12 h-12 rounded-full border flex flex-col items-center justify-center text-[8px] font-bold uppercase backdrop-blur-sm active:scale-95 transition ${
+                  className={`w-12 h-12 rounded-full border flex flex-col items-center justify-center text-[8px] font-bold uppercase active:scale-95 transition ${
                     mobileRunActive
                       ? 'bg-red-800/90 border-amber-400 text-white shadow-[0_0_14px_rgba(239,68,68,0.5)]'
                       : 'bg-[#0c0c0f]/82 border-zinc-600 text-zinc-200'
@@ -1409,21 +1702,37 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   onTouchStart={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    onInteract();
+                    startHoldInteract();
                   }}
-                  onClick={(e) => {
+                  onTouchEnd={(e) => {
+                    e.preventDefault();
                     e.stopPropagation();
-                    onInteract();
+                    stopHoldInteract();
                   }}
-                  className={`w-14 h-14 rounded-full border-2 text-white flex flex-col items-center justify-center text-[9px] font-bold uppercase shadow-xl active:scale-95 transition ${
-                    prompt
+                  onTouchCancel={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    stopHoldInteract();
+                  }}
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    startHoldInteract();
+                  }}
+                  onMouseUp={(e) => {
+                    e.stopPropagation();
+                    stopHoldInteract();
+                  }}
+                  onMouseLeave={() => stopHoldInteract()}
+                  className={`w-14 h-14 rounded-full border-2 text-white flex flex-col items-center justify-center text-[8px] font-bold uppercase shadow-xl transition select-none ${
+                    holdingInteractUi
+                      ? 'bg-red-700 border-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.8)] scale-95'
+                      : prompt
                       ? 'bg-red-800/95 border-amber-300 shadow-[0_0_18px_rgba(251,191,36,0.5)]'
                       : 'bg-red-950/90 border-red-400/90'
                   }`}
                   aria-label="Interact"
                 >
-                  <Hand className="w-5 h-5 text-amber-300" />
-                  <span className="leading-none mt-0.5">{mobileActionLabel}</span>
+                  <Hand className="w-6 h-6 text-amber-300" />
                 </button>
               </div>
             </div>

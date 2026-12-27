@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS leaderboard_entries (
 CREATE INDEX IF NOT EXISTS idx_leaderboard_score_time
   ON leaderboard_entries (score DESC, finished_seconds ASC, created_at DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_leaderboard_unique_username
+  ON leaderboard_entries (LOWER(player_name));
+
 -- 2. Ephemeral Online Presence (auto-pruned after 45s)
 CREATE TABLE IF NOT EXISTS online_presence (
   player_token VARCHAR(64) PRIMARY KEY,

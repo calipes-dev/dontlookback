@@ -4,7 +4,7 @@ import path from 'path';
 import { Server } from 'socket.io';
 import { GameRoom } from './GameRoom.js';
 import { getLeaderboard, isDbConfigured, recordLeaderboardResults } from './db.js';
-import { LocationTheme, PlayerInputPayload, SurvivorRole } from '../../shared/types.js';
+import { LocationTheme, PlayerInputPayload, SkillCheckOutcome, SurvivorRole } from '../../shared/types.js';
 
 const allowedOrigins = (process.env.CLIENT_ORIGIN || '')
   .split(',')
@@ -113,18 +113,23 @@ io.on('connection', (socket) => {
   });
 
   socket.on('find_match', ({ playerName, playerToken }: { playerName: string; playerToken?: string }, cb) => {
+    // Prefer the most-populated open public matchmaking room (< 4 real players) so players group together fast!
     let targetRoom: GameRoom | null = null;
+    let bestCount = -1;
     for (const code of publicRooms) {
       const r = rooms.get(code);
       if (r && r.phase === 'lobby' && r.getHumanCount() < 4) {
-        targetRoom = r;
-        break;
+        const count = r.getHumanCount();
+        if (count > bestCount) {
+          bestCount = count;
+          targetRoom = r;
+        }
       }
     }
 
     if (!targetRoom) {
       const code = generateRoomCode();
-      targetRoom = new GameRoom(code, io);
+      targetRoom = new GameRoom(code, io, true); // isMatchmaking = true (wait for real players, NO AI!)
       rooms.set(code, targetRoom);
       publicRooms.add(code);
     }
@@ -275,6 +280,12 @@ io.on('connection', (socket) => {
     rooms.get(code)?.handleInteract(socket.id);
   });
 
+  socket.on('stop_interact', () => {
+    const code = socketRoomMap.get(socket.id);
+    if (!code) return;
+    rooms.get(code)?.handleStopInteract(socket.id);
+  });
+
   socket.on('select_role', ({ role }: { role: SurvivorRole }) => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
@@ -291,6 +302,23 @@ io.on('connection', (socket) => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
     rooms.get(code)?.handleRepelCreature(socket.id);
+  });
+
+  socket.on('skill_check', ({ outcome }: { outcome: SkillCheckOutcome }) => {
+    const code = socketRoomMap.get(socket.id);
+    if (!code) return;
+    rooms.get(code)?.handleSkillCheck(socket.id, outcome);
+  });
+
+  socket.on('flashlight_blind', () => {
+    const code = socketRoomMap.get(socket.id);
+    if (!code) return;
+    rooms.get(code)?.handleFlashlightBlind(socket.id);
+  });
+
+  socket.on('voice_signal', ({ to, payload }: { to: string; payload: Record<string, unknown> }) => {
+    if (!to) return;
+    io.to(to).emit('voice_signal', { from: socket.id, payload });
   });
 
   socket.on('disconnect', () => {

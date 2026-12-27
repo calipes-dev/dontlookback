@@ -6,6 +6,7 @@ import {
   PlayerInputPayload,
   PlayerState,
   RoomStatePayload,
+  SkillCheckOutcome,
   SurvivorRole,
 } from '@shared/types';
 
@@ -30,6 +31,8 @@ interface GameClientCallbacks {
   onPingChange: (pingMs: number | null) => void;
   onRoomState: (state: RoomStatePayload) => void;
   onGameEvent: (evt: GameEventPayload) => void;
+  onVoiceSignal?: (fromPeerId: string, payload: Record<string, unknown>) => void;
+  onRoomClosed?: (reason: string) => void;
 }
 
 type ServerlessRole = 'none' | 'solo' | 'host' | 'guest';
@@ -109,8 +112,8 @@ export class GameClient {
 
   private initSocketWithFallback(serverUrl?: string): void {
     const socket = serverUrl
-      ? io(serverUrl, { transports: ['websocket', 'polling'], reconnectionAttempts: 2, timeout: 2500 })
-      : io({ transports: ['websocket', 'polling'], reconnectionAttempts: 2, timeout: 2500 });
+      ? io(serverUrl, { transports: ['polling', 'websocket'], reconnectionAttempts: 3, timeout: 4000 })
+      : io({ transports: ['polling', 'websocket'], reconnectionAttempts: 3, timeout: 4000 });
     this.socket = socket;
 
     const fallbackTimer = window.setTimeout(() => {
@@ -119,7 +122,7 @@ export class GameClient {
         this.socket = null;
         this.activateServerlessMode();
       }
-    }, 3500);
+    }, 5000);
 
     socket.on('connect', () => {
       window.clearTimeout(fallbackTimer);
@@ -145,6 +148,12 @@ export class GameClient {
 
     socket.on('game_event', (evt: GameEventPayload) => {
       if (this.useSocketMode) this.callbacks.onGameEvent(evt);
+    });
+
+    socket.on('voice_signal', (data: { from: string; payload: Record<string, unknown> }) => {
+      if (this.useSocketMode && data?.from) {
+        this.callbacks.onVoiceSignal?.(data.from, data.payload);
+      }
     });
   }
 
@@ -286,6 +295,8 @@ export class GameClient {
             this.callbacks.onRoomState(msg.d as RoomStatePayload);
           } else if (msg.t === 'e' && msg.d) {
             this.callbacks.onGameEvent(msg.d as GameEventPayload);
+          } else if (msg.t === 'v' && msg.from && msg.payload) {
+            this.callbacks.onVoiceSignal?.(String(msg.from), msg.payload);
           } else if (msg.t === 'pong' && typeof msg.ts === 'number') {
             this.callbacks.onPingChange(Math.max(1, Math.round(performance.now() - msg.ts)));
           }
@@ -358,6 +369,8 @@ export class GameClient {
           await this.guestPc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
         }
         this.guestPendingIce = [];
+      } else if (sig.type === 'voice_sig' && sig.from && sig.payload) {
+        this.callbacks.onVoiceSignal?.(String(sig.from), sig.payload);
       } else if (sig.type === 'rtc_ice' && sig.candidate) {
         if (this.guestPc.remoteDescription) {
           await this.guestPc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
@@ -534,32 +547,40 @@ export class GameClient {
     this.lastSignalSeq = 0;
   }
 
-  private spawnLocalEngine(code: string, isNetworkedHost: boolean): GameEngine {
-    const eng = new GameEngine(code, {
-      onBroadcastState: (state) => {
-        if (isNetworkedHost && this.hostPeers.size > 0) {
-          this.broadcastToRtcPeers(JSON.stringify({ t: 's', d: state }), false);
-        }
-        this.callbacks.onRoomState(state);
-      },
-      onEmitEvent: (evt) => {
-        if (isNetworkedHost) {
-          if (this.hostPeers.size > 0) {
-            this.broadcastToRtcPeers(JSON.stringify({ t: 'e', d: evt }), true);
+  private spawnLocalEngine(
+    code: string,
+    isNetworkedHost: boolean,
+    isMatchmaking = false
+  ): GameEngine {
+    const eng = new GameEngine(
+      code,
+      {
+        onBroadcastState: (state) => {
+          if (isNetworkedHost && this.hostPeers.size > 0) {
+            this.broadcastToRtcPeers(JSON.stringify({ t: 's', d: state }), false);
           }
-          if (!this.allHumanGuestsHaveRtc()) {
-            this.pendingHostEvents.push(evt);
-            if (this.pendingHostEvents.length > 32) {
-              this.pendingHostEvents = this.pendingHostEvents.slice(-32);
+          this.callbacks.onRoomState(state);
+        },
+        onEmitEvent: (evt) => {
+          if (isNetworkedHost) {
+            if (this.hostPeers.size > 0) {
+              this.broadcastToRtcPeers(JSON.stringify({ t: 'e', d: evt }), true);
+            }
+            if (!this.allHumanGuestsHaveRtc()) {
+              this.pendingHostEvents.push(evt);
+              if (this.pendingHostEvents.length > 32) {
+                this.pendingHostEvents = this.pendingHostEvents.slice(-32);
+              }
             }
           }
-        }
-        this.callbacks.onGameEvent(evt);
+          this.callbacks.onGameEvent(evt);
+        },
+        onMatchFinished: (players, finishedSeconds) => {
+          void this.postLeaderboard(players, finishedSeconds);
+        },
       },
-      onMatchFinished: (players, finishedSeconds) => {
-        void this.postLeaderboard(players, finishedSeconds);
-      },
-    });
+      isMatchmaking
+    );
     return eng;
   }
 
@@ -647,12 +668,47 @@ export class GameClient {
       case 'interact':
         this.engine.handleInteract(pid);
         break;
+      case 'stop_interact':
+        this.engine.handleStopInteract(pid);
+        break;
       case 'use_skill':
         this.engine.handleUseSkill(pid);
         break;
       case 'repel_creature':
         this.engine.handleRepelCreature(pid);
         break;
+      case 'skill_check':
+        if (act.outcome) this.engine.handleSkillCheck(pid, act.outcome as SkillCheckOutcome);
+        break;
+      case 'flashlight_blind':
+        this.engine.handleFlashlightBlind(pid);
+        break;
+      case 'voice_sig': {
+        const targetId = String(act.to || '');
+        if (!targetId) break;
+        if (targetId === this.playerToken) {
+          this.callbacks.onVoiceSignal?.(pid, act.payload);
+        } else {
+          // Relay voice WebRTC signal between two guests!
+          const peer = this.hostPeers.get(targetId);
+          const ch = peer?.ctrlCh ?? peer?.gameCh;
+          if (ch && ch.readyState === 'open') {
+            try {
+              ch.send(JSON.stringify({ t: 'v', from: pid, payload: act.payload }));
+              break;
+            } catch {
+              // fall through to HTTP signal queue
+            }
+          }
+          this.pendingHostSignals.push({
+            to: targetId,
+            type: 'voice_sig',
+            from: pid,
+            payload: act.payload,
+          });
+        }
+        break;
+      }
       default:
         break;
     }
@@ -715,6 +771,15 @@ export class GameClient {
                 }
               }
             }
+            if (data.hostAlive === false) {
+              this.stopServerlessRoom(false);
+              this.callbacks.onRoomClosed?.('Host disconnected. Try Find a Match again.');
+              return;
+            }
+          } else {
+            this.stopServerlessRoom(false);
+            this.callbacks.onRoomClosed?.(data.error || 'Host closed the room.');
+            return;
           }
         }
       } catch {
@@ -816,12 +881,39 @@ export class GameClient {
     }
   }
 
+  private async waitForSocketIfConnecting(): Promise<boolean> {
+    if (this.useSocketMode && this.socket?.connected) return true;
+    if (!this.socket) return false;
+    return new Promise((resolve) => {
+      const sock = this.socket;
+      if (!sock) {
+        resolve(false);
+        return;
+      }
+      if (sock.connected) {
+        this.useSocketMode = true;
+        resolve(true);
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        sock.off('connect', onConnect);
+        resolve(Boolean(this.useSocketMode && sock.connected));
+      }, 2200);
+      const onConnect = () => {
+        window.clearTimeout(timer);
+        this.useSocketMode = true;
+        resolve(true);
+      };
+      sock.once('connect', onConnect);
+    });
+  }
+
   public async playSolo(
     playerName: string,
     role: SurvivorRole,
     theme?: LocationTheme
   ): Promise<RoomActionResult> {
-    if (this.useSocketMode && this.socket?.connected) {
+    if (await this.waitForSocketIfConnecting()) {
       return new Promise((resolve) => {
         this.socket!.emit(
           'create_room',
@@ -851,7 +943,7 @@ export class GameClient {
   }
 
   public async createRoom(playerName: string): Promise<RoomActionResult> {
-    if (this.useSocketMode && this.socket?.connected) {
+    if (await this.waitForSocketIfConnecting()) {
       return new Promise((resolve) => {
         this.socket!.emit(
           'create_room',
@@ -897,7 +989,7 @@ export class GameClient {
   }
 
   public async findMatch(playerName: string): Promise<RoomActionResult> {
-    if (this.useSocketMode && this.socket?.connected) {
+    if (await this.waitForSocketIfConnecting()) {
       return new Promise((resolve) => {
         this.socket!.emit(
           'find_match',
@@ -934,7 +1026,7 @@ export class GameClient {
       if (data.isHost) {
         this.mode = 'host';
         this.callbacks.onPingChange(1);
-        this.engine = this.spawnLocalEngine(data.code, true);
+        this.engine = this.spawnLocalEngine(data.code, true, true); // isMatchmaking = true (NO AI!)
         this.engine.addPlayer(this.playerToken, playerName, this.playerToken);
         this.startHostSyncLoop();
         return { ok: true, code: data.code, state: this.engine.getState() };
@@ -942,10 +1034,82 @@ export class GameClient {
         this.mode = 'guest';
         this.lastEventSeq = data.eventSeq ?? 0;
         this.lastSignalSeq = data.signalSeq ?? 0;
-        if (data.state) this.callbacks.onRoomState(data.state);
+        const initialState: RoomStatePayload = data.state ?? {
+          code: data.code,
+          phase: 'lobby',
+          outcome: null,
+          theme: 'hospital',
+          mapSeed: 1,
+          isMatchmaking: true,
+          matchmakingCountdown: 0,
+          roundDuration: 1200,
+          timeRemaining: 1200,
+          powerOutage: false,
+          shrinesCompleted: 0,
+          shrinesRequired: 5,
+          gatesPowered: false,
+          players: [
+            {
+              id: this.playerToken,
+              name: playerName.trim().slice(0, 20) || 'Survivor',
+              isBot: false,
+              role: 'decoder',
+              x: 0,
+              y: 1.65,
+              z: 0,
+              yaw: 0,
+              pitch: 0,
+              hearts: 1,
+              maxHearts: 1,
+              downedTimer: 0,
+              chairId: null,
+              chairTimer: 0,
+              chairCount: 0,
+              skillCooldown: 0,
+              hitBoostTimer: 0,
+              dazedTimer: 0,
+              speedBoostTimer: 0,
+              decodeBoostTimer: 0,
+              actionLabel: null,
+              actionProgress: 0,
+              isRunning: false,
+              isCrouching: false,
+              flashlightOn: true,
+              isHiding: false,
+              hidingSpotId: null,
+              status: 'alive',
+              score: 0,
+              isHost: false,
+              color: '#38bdf8',
+            },
+          ],
+          creature: {
+            x: 0,
+            z: 0,
+            yaw: 0,
+            behavior: 'patrol',
+            mimicMode: 'none',
+            targetPlayerId: null,
+            speed: 3.7,
+            alertLevel: 0,
+            stunTimer: 0,
+            attackCooldown: 0,
+            revealTimer: 0,
+          },
+          doors: [],
+          hidingSpots: [],
+          shrines: [],
+          pallets: [],
+          chairs: [],
+          chests: [],
+          hatch: { x: 0, z: 0, revealed: false, isOpen: false },
+          exitGates: [],
+          traps: [],
+        };
+        this.callbacks.onRoomState(initialState);
         this.initGuestWebRTC();
         this.startGuestSyncLoop();
-        return { ok: true, code: data.code, state: data.state };
+        return { ok: true, code: data.code, state: initialState };
       }
     } catch {
       return { ok: false, error: 'Network error finding a match.' };
@@ -953,7 +1117,7 @@ export class GameClient {
   }
 
   public async joinRoom(code: string, playerName: string): Promise<RoomActionResult> {
-    if (this.useSocketMode && this.socket?.connected) {
+    if (await this.waitForSocketIfConnecting()) {
       return new Promise((resolve) => {
         this.socket!.emit(
           'join_room',
@@ -1081,6 +1245,19 @@ export class GameClient {
     }
   }
 
+  public stopInteract(): void {
+    if (this.useSocketMode && this.socket?.connected) {
+      this.socket.emit('stop_interact');
+      return;
+    }
+    if (this.engine) {
+      this.engine.handleStopInteract(this.playerToken);
+    } else if (this.mode === 'guest') {
+      const act = { type: 'stop_interact', playerToken: this.playerToken };
+      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+    }
+  }
+
   public useSkill(): void {
     if (this.useSocketMode && this.socket?.connected) {
       this.socket.emit('use_skill');
@@ -1103,6 +1280,65 @@ export class GameClient {
       this.engine.handleRepelCreature(this.playerToken);
     } else if (this.mode === 'guest') {
       const act = { type: 'repel_creature', playerToken: this.playerToken };
+      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+    }
+  }
+
+  public submitSkillCheck(outcome: SkillCheckOutcome): void {
+    if (this.useSocketMode && this.socket?.connected) {
+      this.socket.emit('skill_check', { outcome });
+      return;
+    }
+    if (this.engine) {
+      this.engine.handleSkillCheck(this.playerToken, outcome);
+    } else if (this.mode === 'guest') {
+      const act = { type: 'skill_check', playerToken: this.playerToken, outcome };
+      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+    }
+  }
+
+  public triggerFlashlightBlind(): void {
+    if (this.useSocketMode && this.socket?.connected) {
+      this.socket.emit('flashlight_blind');
+      return;
+    }
+    if (this.engine) {
+      this.engine.handleFlashlightBlind(this.playerToken);
+    } else if (this.mode === 'guest') {
+      const act = { type: 'flashlight_blind', playerToken: this.playerToken };
+      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+    }
+  }
+
+  public sendVoiceSignal(toPeerId: string, payload: Record<string, unknown>): void {
+    if (this.useSocketMode && this.socket?.connected) {
+      this.socket.emit('voice_signal', { to: toPeerId, payload });
+      return;
+    }
+    if (this.mode === 'host') {
+      const peer = this.hostPeers.get(toPeerId);
+      const ch = peer?.ctrlCh ?? peer?.gameCh;
+      if (ch && ch.readyState === 'open') {
+        try {
+          ch.send(JSON.stringify({ t: 'v', from: this.playerToken, payload }));
+          return;
+        } catch {
+          // fallback below
+        }
+      }
+      this.pendingHostSignals.push({
+        to: toPeerId,
+        type: 'voice_sig',
+        from: this.playerToken,
+        payload,
+      });
+    } else if (this.mode === 'guest') {
+      const act = {
+        type: 'voice_sig',
+        playerToken: this.playerToken,
+        to: toPeerId,
+        payload,
+      };
       if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
     }
   }

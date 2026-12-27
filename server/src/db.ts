@@ -27,6 +27,23 @@ async function ensureSchema(): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
+  // Deduplicate any legacy rows, keeping ONLY each username's highest score & best time
+  await sql`
+    DELETE FROM leaderboard_entries a
+    USING (
+      SELECT id,
+             ROW_NUMBER() OVER (
+               PARTITION BY LOWER(player_name)
+               ORDER BY score DESC, finished_seconds ASC, created_at DESC, id DESC
+             ) AS rn
+      FROM leaderboard_entries
+    ) ranked
+    WHERE a.id = ranked.id AND ranked.rn > 1
+  `;
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_leaderboard_unique_username
+    ON leaderboard_entries (LOWER(player_name))
+  `;
   schemaReady = true;
 }
 
@@ -40,16 +57,26 @@ export async function recordLeaderboardResults(
   try {
     await ensureSchema();
     const safeSeconds = Math.max(0, Math.round(finishedSeconds));
-    await Promise.all(
-      humanPlayers.map((p) => {
-        const cleanName = (p.name || 'Survivor').trim().slice(0, 32);
-        const safeScore = Math.max(0, Math.round(p.score));
-        return sql`
-          INSERT INTO leaderboard_entries (player_name, score, finished_seconds)
-          VALUES (${cleanName}, ${safeScore}, ${safeSeconds})
-        `;
-      })
-    );
+    for (const p of humanPlayers) {
+      const cleanName = (p.name || 'Survivor').trim().slice(0, 32) || 'Survivor';
+      const safeScore = Math.max(0, Math.round(p.score));
+
+      // Atomic UPSERT: strictly records ONLY the highest achieved score & time per username!
+      await sql`
+        INSERT INTO leaderboard_entries (player_name, score, finished_seconds)
+        VALUES (${cleanName}, ${safeScore}, ${safeSeconds})
+        ON CONFLICT (LOWER(player_name)) DO UPDATE
+        SET player_name = EXCLUDED.player_name,
+            score = EXCLUDED.score,
+            finished_seconds = EXCLUDED.finished_seconds,
+            created_at = NOW()
+        WHERE EXCLUDED.score > leaderboard_entries.score
+           OR (
+             EXCLUDED.score = leaderboard_entries.score
+             AND EXCLUDED.finished_seconds < leaderboard_entries.finished_seconds
+           )
+      `;
+    }
   } catch (err) {
     console.error('[db] Failed to record leaderboard results:', err);
   }

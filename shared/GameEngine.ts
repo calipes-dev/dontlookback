@@ -10,11 +10,13 @@ import { findGridPath, GridPoint } from './pathfinding.js';
 import { ROLE_ORDER, SURVIVOR_ROLES } from './roles.js';
 import {
   ChairData,
+  ChestData,
   CreatureState,
   DoorData,
   ExitGateData,
   GameEventPayload,
   GeneratedMap,
+  HatchData,
   HidingSpotData,
   LocationTheme,
   MatchOutcome,
@@ -24,6 +26,7 @@ import {
   RoomPhase,
   RoomStatePayload,
   ShrineData,
+  SkillCheckOutcome,
   SurvivorRole,
   TrapData,
 } from './types.js';
@@ -44,6 +47,8 @@ const BOT_NAMES: Record<SurvivorRole, string> = {
 
 export class GameEngine {
   public code: string;
+  public isMatchmaking = false;
+  public matchmakingCountdown = 0;
   public phase: RoomPhase = 'lobby';
   public outcome: MatchOutcome = null;
   public theme: LocationTheme = 'hospital';
@@ -51,6 +56,7 @@ export class GameEngine {
   public map: GeneratedMap;
   public roundDuration = 1200; // 20 minutes
   public timeRemaining = 1200;
+  public startCountdown = 0; // 5-second pre-match countdown once all players enter
   public endedByTimeout = false;
   public powerOutage = false;
   public shrinesCompleted = 0;
@@ -63,6 +69,8 @@ export class GameEngine {
   public shrines: ShrineData[] = [];
   public pallets: PalletData[] = [];
   public chairs: ChairData[] = [];
+  public chests: ChestData[] = [];
+  public hatch: HatchData = { x: 0, z: 0, revealed: false, isOpen: false };
   public exitGates: ExitGateData[] = [];
   public traps: TrapData[] = [];
 
@@ -73,6 +81,7 @@ export class GameEngine {
   // Synchronized Loading Gate (wait until ALL humans finish loading before starting!)
   private loadedHumans = new Set<string>();
   private loadingFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private matchmakingTimer: ReturnType<typeof setInterval> | null = null;
 
   // Smarter Enemy AI tracking (intercept prediction & shrine progress memory)
   private lastShrineProgress = new Map<string, number>();
@@ -83,11 +92,12 @@ export class GameEngine {
   private playerIdToToken = new Map<string, string>();
   private disconnectGrace = new Map<string, number>();
 
-  // Channeling actions (shrine, gate, rescue, revive)
+  // Channeling actions (shrine, gate, rescue, revive, chest, door) — human players MUST hold E / Hand!
   private activeChannels = new Map<
     string,
-    { kind: 'shrine' | 'gate' | 'rescue' | 'revive'; targetId: string; startX: number; startZ: number }
+    { kind: 'shrine' | 'gate' | 'rescue' | 'revive' | 'chest' | 'door'; targetId: string; startX: number; startZ: number }
   >();
+  private holdingInteract = new Set<string>();
   private botAI = new BotAIController();
 
   // AI Entity internal state + A* pathfinding
@@ -116,8 +126,9 @@ export class GameEngine {
   private guardingShrineTimer = 0;
   private guardedShrineId: string | null = null;
 
-  constructor(code: string, callbacks: GameEngineCallbacks) {
+  constructor(code: string, callbacks: GameEngineCallbacks, isMatchmaking = false) {
     this.code = code;
+    this.isMatchmaking = isMatchmaking;
     this.callbacks = callbacks;
     this.map = generateMap(this.mapSeed, this.theme);
     this.syncMapData();
@@ -126,6 +137,47 @@ export class GameEngine {
 
   public dispose(): void {
     this.stopLoop();
+    this.clearMatchmakingCountdown();
+  }
+
+  private clearMatchmakingCountdown(): void {
+    if (this.matchmakingTimer) {
+      clearInterval(this.matchmakingTimer);
+      this.matchmakingTimer = null;
+    }
+    this.matchmakingCountdown = 0;
+  }
+
+  private updateMatchmakingCountdown(): void {
+    if (!this.isMatchmaking || this.phase !== 'lobby') {
+      this.clearMatchmakingCountdown();
+      return;
+    }
+    const humans = this.getHumanCount();
+    if (humans >= 4) {
+      if (!this.matchmakingTimer) {
+        this.matchmakingCountdown = 5;
+        this.matchmakingTimer = setInterval(() => {
+          if (!this.isMatchmaking || this.phase !== 'lobby' || this.getHumanCount() < 4) {
+            this.clearMatchmakingCountdown();
+            this.broadcastState();
+            return;
+          }
+          this.matchmakingCountdown -= 1;
+          if (this.matchmakingCountdown <= 0) {
+            this.clearMatchmakingCountdown();
+            const host = Array.from(this.players.values()).find((p) => !p.isBot && p.isHost);
+            if (host) {
+              this.startRound(host.id);
+            }
+          } else {
+            this.broadcastState();
+          }
+        }, 1000);
+      }
+    } else if (this.matchmakingTimer) {
+      this.clearMatchmakingCountdown();
+    }
   }
 
   public getHumanCount(): number {
@@ -142,6 +194,8 @@ export class GameEngine {
     this.shrines = structuredClone(this.map.shrines);
     this.pallets = structuredClone(this.map.pallets);
     this.chairs = structuredClone(this.map.chairs);
+    this.chests = structuredClone(this.map.chests);
+    this.hatch = structuredClone(this.map.hatch);
     this.exitGates = structuredClone(this.map.exitGates);
     this.traps = structuredClone(this.map.traps);
   }
@@ -220,6 +274,7 @@ export class GameEngine {
       this.tokenToPlayerId.set(playerToken, id);
       this.playerIdToToken.set(id, playerToken);
     }
+    this.updateMatchmakingCountdown();
     this.broadcastState();
     return player;
   }
@@ -344,10 +399,12 @@ export class GameEngine {
     this.disconnectGrace.delete(id);
     this.players.delete(id);
     this.activeChannels.delete(id);
+    this.holdingInteract.delete(id);
 
     const remainingHumans = Array.from(this.players.values()).filter((x) => !x.isBot);
     if (remainingHumans.length === 0) {
       this.stopLoop();
+      this.clearMatchmakingCountdown();
       this.players.clear();
       return true;
     }
@@ -356,6 +413,7 @@ export class GameEngine {
       remainingHumans[0].isHost = true;
     }
 
+    this.updateMatchmakingCountdown();
     this.checkRoundEnd();
     this.broadcastState();
     return false;
@@ -427,6 +485,12 @@ export class GameEngine {
     const requester = this.players.get(requesterId);
     if (!requester || !requester.isHost) return;
 
+    // Find a Match strictly waits for real human players (minimum 2) — NEVER fills with AI bots!
+    if (this.isMatchmaking && this.getHumanCount() < 2) {
+      return;
+    }
+
+    this.clearMatchmakingCountdown();
     this.theme = chosenTheme || THEMES[Math.floor(Math.random() * THEMES.length)];
     this.mapSeed = Math.floor(Math.random() * 1_000_000_000);
     this.map = generateMap(this.mapSeed, this.theme);
@@ -442,6 +506,7 @@ export class GameEngine {
     this.loadedHumans.clear();
     this.outcome = null;
     this.endedByTimeout = false;
+    this.startCountdown = 5.0;
     this.timeRemaining = this.roundDuration; // 1200s = 20 minutes
     this.powerOutage = false;
     this.powerOutageTimer = 0;
@@ -450,6 +515,7 @@ export class GameEngine {
     this.eventCooldown = 12 + Math.random() * 8;
     this.checkedSpots.clear();
     this.activeChannels.clear();
+    this.holdingInteract.clear();
     this.botAI.clear();
     this.entityPath = [];
     this.entityRepathTimer = 0;
@@ -470,8 +536,13 @@ export class GameEngine {
     this.guardingShrineTimer = 0;
     this.guardedShrineId = null;
 
-    // Auto-fill AI Bots so every match is ALWAYS 4 Survivors vs AI Entity!
-    this.fillAiBotsToFour();
+    // In Find a Match: strictly real human players only (NO AI bots!).
+    // In Solo / Private Rooms: auto-fill empty slots with AI Bots to reach 4 Survivors.
+    if (this.isMatchmaking) {
+      this.removeAllBots();
+    } else {
+      this.fillAiBotsToFour();
+    }
 
     let idx = 0;
     for (const p of this.players.values()) {
@@ -547,6 +618,7 @@ export class GameEngine {
       this.loadingFallbackTimer = null;
     }
     this.phase = 'playing';
+    this.startCountdown = 5.0; // 5-second synchronized start countdown!
     this.startLoop();
     this.broadcastState();
   }
@@ -556,9 +628,12 @@ export class GameEngine {
     if (!requester || !requester.isHost) return;
     this.stopLoop();
     this.removeAllBots();
+    this.activeChannels.clear();
+    this.holdingInteract.clear();
     this.phase = 'lobby';
     this.outcome = null;
     this.endedByTimeout = false;
+    this.startCountdown = 0;
     for (const p of this.players.values()) {
       p.status = 'alive';
       p.hearts = 1.0;
@@ -584,6 +659,13 @@ export class GameEngine {
     p.pitch = input.pitch;
     p.flashlightOn = p.status === 'alive' ? input.flashlightOn : false;
 
+    // Hold players in place during the 5-second start countdown (looking around is still allowed!)
+    if (this.startCountdown > 0) {
+      p.isRunning = false;
+      p.isCrouching = false;
+      return;
+    }
+
     if (p.isHiding) {
       p.isRunning = false;
       p.isCrouching = false;
@@ -606,8 +688,15 @@ export class GameEngine {
       }
     }
 
-    // Only cancel an active channel if the player deliberately walks away (>0.85m from where they started),
-    // preventing brief deceleration drift right after pressing [E] from cancelling rescues/shrines!
+    // Only cancel an active channel if the player releases E / Hand OR deliberately walks away (>0.85m)
+    if (input.isHoldingInteract === false) {
+      this.holdingInteract.delete(id);
+      if (this.activeChannels.has(id)) {
+        this.activeChannels.delete(id);
+        p.actionLabel = null;
+        p.actionProgress = 0;
+      }
+    }
     const chan = this.activeChannels.get(id);
     if (chan && Math.hypot(p.x - chan.startX, p.z - chan.startZ) > 0.85) {
       this.activeChannels.delete(id);
@@ -618,7 +707,8 @@ export class GameEngine {
     p.isRunning = p.status === 'alive' && !p.isCrouching && input.isRunning && dist > 0.01;
 
     if (p.status === 'alive' && dist > 0.02) {
-      const noiseRadius = p.isCrouching ? 1.5 : p.isRunning ? 15 : 6.5;
+      // Smarter Entity hearing: crouching is nearly silent (1.5m), walking is audible (9.5m), running is LOUD (22m)!
+      const noiseRadius = p.isCrouching ? 1.5 : p.isRunning ? 22 : 9.5;
       this.registerNoise(p.x, p.z, noiseRadius);
 
       for (const tr of this.traps) {
@@ -639,21 +729,43 @@ export class GameEngine {
       }
     }
 
-    // Check if Survivor walks through an OPEN Exit Gate to escape!
-    if (p.status === 'alive' && this.gatesPowered) {
-      for (const gate of this.exitGates) {
-        if (gate.isOpen && Math.hypot(gate.x - p.x, gate.z - p.z) < 2.2) {
-          this.escapePlayer(p);
-          return;
+    // Check if Survivor walks through an OPEN Exit Gate or OPEN Secret Escape Hatch!
+    if (p.status === 'alive') {
+      if (this.gatesPowered) {
+        for (const gate of this.exitGates) {
+          if (gate.isOpen && Math.hypot(gate.x - p.x, gate.z - p.z) < 2.2) {
+            this.escapePlayer(p);
+            return;
+          }
         }
+      }
+      if (this.hatch.isOpen && Math.hypot(this.hatch.x - p.x, this.hatch.z - p.z) < 2.1) {
+        this.escapePlayer(p);
+        return;
       }
     }
   }
 
+  public handleStopInteract(id: string): void {
+    this.holdingInteract.delete(id);
+    const p = this.players.get(id);
+    if (this.activeChannels.has(id)) {
+      this.activeChannels.delete(id);
+      if (p) {
+        p.actionLabel = null;
+        p.actionProgress = 0;
+      }
+      this.broadcastState();
+    }
+  }
+
   public handleInteract(id: string): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' || this.startCountdown > 0) return;
     const p = this.players.get(id);
     if (!p || p.status !== 'alive') return;
+    if (!p.isBot) {
+      this.holdingInteract.add(id);
+    }
 
     // Exit hiding spot
     if (p.isHiding) {
@@ -753,8 +865,51 @@ export class GameEngine {
       }
     }
 
-    // 6. Open / Close Doors
-    if (this.tryToggleDoor(p)) return;
+    // 5b. Jump into OPEN Secret Escape Hatch!
+    if (this.hatch.isOpen && Math.hypot(this.hatch.x - p.x, this.hatch.z - p.z) < 2.8) {
+      this.escapePlayer(p);
+      return;
+    }
+
+    // 5c. Open a Mystery Horror Chest!
+    for (const chest of this.chests) {
+      if (!chest.opened && Math.hypot(chest.x - p.x, chest.z - p.z) < 2.9) {
+        if (existingChan?.kind === 'chest' && existingChan.targetId === chest.id) {
+          return;
+        }
+        this.activeChannels.set(id, { kind: 'chest', targetId: chest.id, startX: p.x, startZ: p.z });
+        p.actionLabel = 'Opening Chest';
+        p.actionProgress = Math.max(1, Math.round(chest.openProgress));
+        this.broadcastState();
+        return;
+      }
+    }
+
+    // 6. Open / Close Doors (Hold-to-open/close for humans — prevents accidental single-tap toggles!)
+    let closestDoor: DoorData | null = null;
+    let bestDoorD = 2.6;
+    for (const d of this.doors) {
+      const dc = gridToWorld(d.gx, d.gz);
+      const dist = Math.hypot(dc.x - p.x, dc.z - p.z);
+      if (dist < bestDoorD) {
+        bestDoorD = dist;
+        closestDoor = d;
+      }
+    }
+    if (closestDoor) {
+      if (p.isBot) {
+        this.toggleSpecificDoor(p, closestDoor);
+        return;
+      }
+      if (existingChan?.kind === 'door' && existingChan.targetId === closestDoor.id) {
+        return;
+      }
+      this.activeChannels.set(id, { kind: 'door', targetId: closestDoor.id, startX: p.x, startZ: p.z });
+      p.actionLabel = closestDoor.isOpen ? 'Closing Door' : 'Opening Door';
+      p.actionProgress = 1;
+      this.broadcastState();
+      return;
+    }
 
     // 7. Open / Hide in Locker, Cabinet, or Table
     let closestSpot: HidingSpotData | null = null;
@@ -816,22 +971,6 @@ export class GameEngine {
     }
   }
 
-  private tryToggleDoor(p: PlayerState): boolean {
-    let closestDoor: DoorData | null = null;
-    let bestD = 2.6;
-    for (const d of this.doors) {
-      const dc = gridToWorld(d.gx, d.gz);
-      const dist = Math.hypot(dc.x - p.x, dc.z - p.z);
-      if (dist < bestD) {
-        bestD = dist;
-        closestDoor = d;
-      }
-    }
-    if (!closestDoor) return false;
-    this.toggleSpecificDoor(p, closestDoor);
-    return true;
-  }
-
   private toggleSpecificDoor(p: PlayerState, door: DoorData): void {
     door.isOpen = !door.isOpen;
     const dc = gridToWorld(door.gx, door.gz);
@@ -847,9 +986,148 @@ export class GameEngine {
     this.broadcastState();
   }
 
+  /** Calibration Skill Check result while cleansing a Shrine or unlocking an Exit Gate */
+  public handleSkillCheck(id: string, outcome: SkillCheckOutcome): void {
+    if (this.phase !== 'playing' || this.startCountdown > 0) return;
+    const p = this.players.get(id);
+    const chan = this.activeChannels.get(id);
+    if (!p || p.status !== 'alive' || !chan) return;
+
+    if (chan.kind === 'shrine') {
+      const sh = this.shrines.find((s) => s.id === chan.targetId);
+      if (!sh || sh.completed) return;
+      if (outcome === 'great') {
+        p.score += 75;
+        this.advanceShrine(sh, 8, p);
+        this.emitEvent({
+          id: `evt_sc_${Date.now()}`,
+          type: 'skill_check_great',
+          x: sh.x,
+          z: sh.z,
+          message: 'GREAT CHECK! (+8% Shrine)',
+          sound: 'skill_check_great',
+          playerId: p.id,
+          timestamp: Date.now(),
+        });
+      } else if (outcome === 'good') {
+        p.score += 25;
+        this.advanceShrine(sh, 3, p);
+      } else {
+        sh.progress = Math.max(0, sh.progress - 4);
+        p.actionProgress = Math.round(sh.progress);
+        this.registerNoise(sh.x, sh.z, 34);
+        this.emitEvent({
+          id: `evt_sc_${Date.now()}`,
+          type: 'skill_check_miss',
+          x: sh.x,
+          z: sh.z,
+          message: 'MISSED CHECK! The Entity heard the Shrine!',
+          sound: 'skill_check_miss',
+          playerId: p.id,
+          timestamp: Date.now(),
+        });
+      }
+      this.broadcastState();
+    } else if (chan.kind === 'gate') {
+      const gate = this.exitGates.find((g) => g.id === chan.targetId);
+      if (!gate || gate.isOpen) return;
+      if (outcome === 'great') {
+        p.score += 75;
+        gate.unlockProgress = Math.min(100, gate.unlockProgress + 8);
+        p.actionProgress = Math.round(gate.unlockProgress);
+        this.emitEvent({
+          id: `evt_sc_${Date.now()}`,
+          type: 'skill_check_great',
+          x: gate.x,
+          z: gate.z,
+          message: 'GREAT CHECK! (+8% Gate)',
+          sound: 'skill_check_great',
+          playerId: p.id,
+          timestamp: Date.now(),
+        });
+      } else if (outcome === 'good') {
+        p.score += 25;
+        gate.unlockProgress = Math.min(100, gate.unlockProgress + 3);
+        p.actionProgress = Math.round(gate.unlockProgress);
+      } else {
+        gate.unlockProgress = Math.max(0, gate.unlockProgress - 4);
+        p.actionProgress = Math.round(gate.unlockProgress);
+        this.registerNoise(gate.x, gate.z, 34);
+        this.emitEvent({
+          id: `evt_sc_${Date.now()}`,
+          type: 'skill_check_miss',
+          x: gate.x,
+          z: gate.z,
+          message: 'MISSED CHECK! Gate sparks alerted the Entity!',
+          sound: 'skill_check_miss',
+          playerId: p.id,
+          timestamp: Date.now(),
+        });
+      }
+      this.broadcastState();
+    }
+  }
+
+  /** Flashlight Face-Blind counterplay: shining beam into Entity's face stuns it for 2.2s! */
+  public handleFlashlightBlind(id: string): void {
+    if (this.phase !== 'playing' || this.startCountdown > 0) return;
+    const p = this.players.get(id);
+    if (!p || p.status !== 'alive' || !p.flashlightOn || p.isHiding) return;
+    if (this.creature.stunTimer > 0 || this.creature.behavior === 'retreat') return;
+    const d = Math.hypot(this.creature.x - p.x, this.creature.z - p.z);
+    if (d > 9.5) return;
+    if (!hasLineOfSight(this.map, p.x, p.z, this.creature.x, this.creature.z, this.doors)) return;
+
+    p.score += 150;
+    this.stunCreature(2.2, `${p.name} BLINDED the Entity with their flashlight!`, p.id);
+    this.emitEvent({
+      id: `evt_blind_${Date.now()}`,
+      type: 'entity_blinded',
+      x: this.creature.x,
+      z: this.creature.z,
+      vfx: 'stun',
+      sound: 'flashlight_blind',
+      playerId: p.id,
+      timestamp: Date.now(),
+    });
+    this.broadcastState();
+  }
+
+  private checkHatchState(): void {
+    const aliveOrDowned = Array.from(this.players.values()).filter(
+      (p) => p.status === 'alive' || p.status === 'downed' || p.status === 'chaired'
+    );
+    const shouldReveal = this.shrinesCompleted >= 2 || aliveOrDowned.length <= 1;
+    if (shouldReveal && !this.hatch.revealed) {
+      this.hatch.revealed = true;
+      this.emitEvent({
+        id: `evt_hatch_rev_${Date.now()}`,
+        type: 'hatch_revealed',
+        x: this.hatch.x,
+        z: this.hatch.z,
+        message: 'A Secret Escape Hatch has appeared somewhere on the map...',
+        sound: 'pickup_key',
+        timestamp: Date.now(),
+      });
+    }
+    if (aliveOrDowned.length === 1 && !this.hatch.isOpen) {
+      this.hatch.revealed = true;
+      this.hatch.isOpen = true;
+      this.emitEvent({
+        id: `evt_hatch_open_${Date.now()}`,
+        type: 'hatch_opened',
+        x: this.hatch.x,
+        z: this.hatch.z,
+        message: 'LAST SURVIVOR! The Secret Escape Hatch is OPEN — listen for its hum!',
+        sound: 'exit_unlocked',
+        timestamp: Date.now(),
+      });
+    }
+  }
+
   /** Active Role Skill ([Q]) for the 4 focused roles */
   public handleUseSkill(id: string): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' || this.startCountdown > 0) return;
     const p = this.players.get(id);
     if (!p || p.status !== 'alive' || p.isHiding || p.skillCooldown > 0) return;
 
@@ -1048,6 +1326,7 @@ export class GameEngine {
           timestamp: Date.now(),
         });
       }
+      this.checkHatchState();
     }
   }
 
@@ -1071,6 +1350,7 @@ export class GameEngine {
     this.creature.attackCooldown = this.getEntityPhaseStats().cooldown;
     this.creature.revealTimer = 3.0; // Show Entity location ONLY for 3s when someone gets bonked!
     this.activeChannels.delete(p.id);
+    this.holdingInteract.delete(p.id);
     p.actionLabel = null;
     p.actionProgress = 0;
 
@@ -1186,6 +1466,7 @@ export class GameEngine {
     p.status = 'escaped';
     p.score += 600;
     this.activeChannels.delete(p.id);
+    this.holdingInteract.delete(p.id);
     p.actionLabel = null;
     p.actionProgress = 0;
     this.emitEvent({
@@ -1206,11 +1487,12 @@ export class GameEngine {
     if (this.creature.behavior === 'retreat' || this.creature.stunTimer > 0) return;
     const dist = Math.hypot(x - this.creature.x, z - this.creature.z);
     if (dist <= radius && this.creature.behavior !== 'chase') {
-      this.targetPos = { x: x + (Math.random() - 0.5) * 1.2, z: z + (Math.random() - 0.5) * 1.2 };
+      this.targetPos = { x: x + (Math.random() - 0.5) * 1.1, z: z + (Math.random() - 0.5) * 1.1 };
       this.creature.behavior = 'investigate';
-      this.creature.speed = 4.2;
-      this.creature.alertLevel = Math.min(1, this.creature.alertLevel + 0.4);
-      this.behaviorTimer = 10;
+      this.guardingShrineTimer = 0; // Interrupt passive shrine scan immediately to investigate loud steps!
+      this.creature.speed = this.getEntityPhaseStats().patrol + 0.6;
+      this.creature.alertLevel = Math.min(1, this.creature.alertLevel + 0.45);
+      this.behaviorTimer = 11;
     }
   }
 
@@ -1237,6 +1519,13 @@ export class GameEngine {
     const now = Date.now();
     const dt = Math.min(0.1, (now - this.lastTickTime) / 1000);
     this.lastTickTime = now;
+
+    // 5-second pre-match countdown: hold timer, Entity AI, and AI Bots until countdown hits 0!
+    if (this.startCountdown > 0) {
+      this.startCountdown = Math.max(0, this.startCountdown - dt);
+      this.broadcastState();
+      return;
+    }
 
     // Round timer & elapsed (20:00 match — if time runs out, ALL remaining survivors are killed with global jumpscare!)
     this.matchElapsed += dt;
@@ -1346,11 +1635,21 @@ export class GameEngine {
           onEscape: (bot) => this.escapePlayer(bot),
           onToggleDoor: (bot, door) => this.toggleSpecificDoor(bot, door),
         });
+        // Running AI Bots also produce loud footsteps the Entity can hear!
+        if (p.status === 'alive' && p.isRunning) {
+          this.registerNoise(p.x, p.z, 20);
+        }
       }
 
-      // Channeling progress
+      // Channeling progress (humans MUST keep holding E / mobile Hand button!)
       const chan = this.activeChannels.get(p.id);
       if (chan && p.status === 'alive') {
+        if (!p.isBot && !this.holdingInteract.has(p.id)) {
+          this.activeChannels.delete(p.id);
+          p.actionLabel = null;
+          p.actionProgress = 0;
+          continue;
+        }
         const roleDef = SURVIVOR_ROLES[p.role];
         const decodeBoost = p.decodeBoostTimer > 0 ? 1.45 : 1.0;
 
@@ -1459,6 +1758,95 @@ export class GameEngine {
                 sound: 'holy_repel',
                 timestamp: now,
               });
+            }
+          }
+        } else if (chan.kind === 'chest') {
+          const chest = this.chests.find((c) => c.id === chan.targetId);
+          if (!chest || chest.opened || Math.hypot(chest.x - p.x, chest.z - p.z) > 3.5) {
+            this.activeChannels.delete(p.id);
+            p.actionLabel = null;
+            p.actionProgress = 0;
+          } else {
+            chest.openProgress = Math.min(100, chest.openProgress + 46 * dt);
+            p.actionProgress = Math.round(chest.openProgress);
+            if (chest.openProgress >= 100) {
+              chest.opened = true;
+              this.activeChannels.delete(p.id);
+              p.actionLabel = null;
+              p.actionProgress = 0;
+              const roll = Math.random();
+              if (roll < 0.2) {
+                // Creepy Jack-in-the-Box trap!
+                this.registerNoise(chest.x, chest.z, 34);
+                this.emitEvent({
+                  id: `evt_chest_${now}`,
+                  type: 'chest_trap',
+                  x: chest.x,
+                  z: chest.z,
+                  message: 'JACK-IN-THE-BOX TRAP! The Entity heard it!',
+                  sound: 'baby_laugh',
+                  playerId: p.id,
+                  timestamp: now,
+                });
+              } else if (p.hearts < p.maxHearts) {
+                p.hearts = Math.min(p.maxHearts, Math.round((p.hearts + 0.5) * 10) / 10);
+                p.score += 120;
+                this.emitEvent({
+                  id: `evt_chest_${now}`,
+                  type: 'chest_opened',
+                  x: chest.x,
+                  z: chest.z,
+                  vfx: 'heal',
+                  message: `${p.name} found a Medical Kit (+½ Heart)!`,
+                  sound: 'skill_heal',
+                  playerId: p.id,
+                  timestamp: now,
+                });
+              } else if (roll < 0.62) {
+                p.speedBoostTimer = Math.max(p.speedBoostTimer, 8.0);
+                p.score += 100;
+                this.emitEvent({
+                  id: `evt_chest_${now}`,
+                  type: 'chest_opened',
+                  x: chest.x,
+                  z: chest.z,
+                  vfx: 'speed',
+                  message: `${p.name} found Adrenaline (+34% Speed for 8s)!`,
+                  sound: 'skill_speed',
+                  playerId: p.id,
+                  timestamp: now,
+                });
+              } else {
+                p.score += 100;
+                this.emitEvent({
+                  id: `evt_chest_${now}`,
+                  type: 'chest_opened',
+                  x: chest.x,
+                  z: chest.z,
+                  vfx: 'decode',
+                  message: `${p.name} found a Holy Battery Surge (100% Light & Stamina)!`,
+                  sound: 'pickup_key',
+                  playerId: p.id,
+                  timestamp: now,
+                });
+              }
+            }
+          }
+        } else if (chan.kind === 'door') {
+          const door = this.doors.find((d) => d.id === chan.targetId);
+          const dc = door ? gridToWorld(door.gx, door.gz) : null;
+          if (!door || !dc || Math.hypot(dc.x - p.x, dc.z - p.z) > 3.1) {
+            this.activeChannels.delete(p.id);
+            p.actionLabel = null;
+            p.actionProgress = 0;
+          } else {
+            // Smooth ~0.8s long-press to open/close a door (single tap never opens it!)
+            p.actionProgress = Math.min(100, p.actionProgress + 125 * dt);
+            if (p.actionProgress >= 100) {
+              this.activeChannels.delete(p.id);
+              p.actionLabel = null;
+              p.actionProgress = 0;
+              this.toggleSpecificDoor(p, door);
             }
           }
         }
@@ -1735,16 +2123,43 @@ export class GameEngine {
       this.targetPos = this.pickShrineToGuard(now);
     }
 
-    // Investigate noise
+    // Smarter Enemy AI: Continuously detect anyone actively decoding a Shrine & rush there!
+    let activeDecodeShrine: ShrineData | null = null;
+    let activeDecodeDist = Infinity;
+    for (const [pid, chan] of this.activeChannels.entries()) {
+      if (chan.kind !== 'shrine') continue;
+      const decoder = this.players.get(pid);
+      if (!decoder || decoder.status !== 'alive') continue;
+      const sh = this.shrines.find((s) => s.id === chan.targetId && !s.completed);
+      if (!sh) continue;
+      const d = Math.hypot(sh.x - this.creature.x, sh.z - this.creature.z);
+      // Sense active Shrine decoding within 40m (or anywhere on the map once progress > 20%!)
+      if ((d < 40 || sh.progress >= 20) && d < activeDecodeDist) {
+        activeDecodeDist = d;
+        activeDecodeShrine = sh;
+      }
+    }
+
+    if (activeDecodeShrine && this.creature.behavior !== 'investigate') {
+      this.creature.behavior = 'investigate';
+      this.targetPos = { x: activeDecodeShrine.x, z: activeDecodeShrine.z };
+      this.guardedShrineId = activeDecodeShrine.id;
+      this.guardingShrineTimer = 0;
+      this.behaviorTimer = 14;
+    }
+
+    // Investigate noise or actively-decoded Shrine
     if (this.creature.behavior === 'investigate') {
       this.behaviorTimer -= dt;
       if (this.targetPos) {
         const d = Math.hypot(this.targetPos.x - this.creature.x, this.targetPos.z - this.creature.z);
-        if (d < 1.5 || this.behaviorTimer <= 0) {
+        if (d < 1.8 || this.behaviorTimer <= 0) {
           this.creature.behavior = 'patrol';
           this.targetPos = this.pickShrineToGuard(now);
         } else {
-          this.moveCreaturePath(this.targetPos.x, this.targetPos.z, 3.65, dt, now, true);
+          const invSpeed = this.getEntityPhaseStats().patrol + 0.55;
+          this.creature.speed = invSpeed;
+          this.moveCreaturePath(this.targetPos.x, this.targetPos.z, invSpeed, dt, now, true);
         }
       } else {
         this.creature.behavior = 'patrol';
@@ -1796,29 +2211,61 @@ export class GameEngine {
     }
   }
 
-  /** Chooses the highest-value incomplete Shrine (detecting live progress surges!) or powered Gate to guard! */
+  /**
+   * Smart Roaming Target Picker:
+   * 1. Roams around occupied Blood Chairs (where players are tied) to pressure & intercept rescuers!
+   * 2. Detects actively-decoded Shrines and systematically roams Shrine-to-Shrine!
+   * 3. Patrols powered Exit Gates during endgame!
+   */
   private pickShrineToGuard(now: number): { x: number; z: number } {
+    // 1. Check for occupied Blood Chairs (where a survivor is tied!) — roam around the chair & nearby area!
+    const occupiedChairs = this.chairs.filter((c) => c.occupantId !== null);
+    if (occupiedChairs.length > 0 && Math.random() < 0.52) {
+      const ch = occupiedChairs[Math.floor(Math.random() * occupiedChairs.length)];
+      this.guardedShrineId = ch.id;
+      const distChair = Math.hypot(ch.x - this.creature.x, ch.z - this.creature.z);
+      // If already near the tied player's chair, sweep an arc ~6-10m around it hunting approaching rescuers!
+      if (distChair < 7.5) {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const ang = Math.random() * Math.PI * 2;
+          const r = 6.0 + Math.random() * 4.5;
+          const rx = ch.x + Math.cos(ang) * r;
+          const rz = ch.z + Math.sin(ang) * r;
+          if (isWalkable(this.map, rx, rz, 0.35, this.doors)) {
+            return { x: rx, z: rz };
+          }
+        }
+      }
+      return { x: ch.x, z: ch.z };
+    }
+
     if (this.gatesPowered) {
       this.guardedShrineId = null;
       const g = this.exitGates[Math.floor(Math.random() * this.exitGates.length)];
       return { x: g.x, z: g.z };
     }
 
+    // 2. Roam Shrine-to-Shrine, heavily prioritizing Shrines currently being decoded or least recently checked!
     const activeShrines = this.shrines.filter((s) => !s.completed);
     if (activeShrines.length > 0) {
+      const activeShrineIds = new Set<string>();
+      for (const chan of this.activeChannels.values()) {
+        if (chan.kind === 'shrine') activeShrineIds.add(chan.targetId);
+      }
+
       let best = activeShrines[0];
       let bestScore = -Infinity;
       for (const sh of activeShrines) {
         const prevProg = this.lastShrineProgress.get(sh.id) ?? 0;
-        const activelyBeingDecoded = sh.progress - prevProg > 1.5;
+        const activelyBeingDecoded = activeShrineIds.has(sh.id) || sh.progress - prevProg > 1.2;
         this.lastShrineProgress.set(sh.id, sh.progress);
 
         const lastChecked = this.shrineLastScouted.get(sh.id) ?? 0;
-        const staleSec = Math.min(45, (now - lastChecked) / 1000);
+        const staleSec = Math.min(60, (now - lastChecked) / 1000);
         const progressUrgency =
-          (activelyBeingDecoded ? 42 : 0) + (sh.progress > 0 ? 20 + sh.progress * 0.55 : 0);
-        const distPenalty = Math.hypot(sh.x - this.creature.x, sh.z - this.creature.z) * 0.16;
-        const score = staleSec * 1.4 + progressUrgency - distPenalty + Math.random() * 4;
+          (activelyBeingDecoded ? 65 : 0) + (sh.progress > 0 ? 22 + sh.progress * 0.6 : 0);
+        const distPenalty = Math.hypot(sh.x - this.creature.x, sh.z - this.creature.z) * 0.14;
+        const score = staleSec * 1.6 + progressUrgency - distPenalty + Math.random() * 5;
         if (score > bestScore) {
           bestScore = score;
           best = sh;
@@ -1977,13 +2424,28 @@ export class GameEngine {
 
   private checkRoundEnd(): void {
     if (this.phase !== 'playing') return;
+    this.checkHatchState();
+
     const all = Array.from(this.players.values());
-    const anyStillInPlay = all.some(
-      (p) => p.status === 'alive' || p.status === 'downed' || p.status === 'chaired'
-    );
-    // Also end immediately if ALL human players are eliminated or escaped and no alive humans remain?
-    // Keep match going while any survivor is still fighting, or end when all 4 are escaped/eliminated!
-    if (!anyStillInPlay) {
+    const anyFreeSurvivor = all.some((p) => p.status === 'alive' || p.status === 'downed');
+    const anyChaired = all.some((p) => p.status === 'chaired');
+
+    // If ZERO survivors are free (alive/downed) — meaning everyone still in play is tied to Blood Chairs
+    // with nobody left to rescue — immediately claim all chaired survivors so the Entity wins right away!
+    if (!anyFreeSurvivor) {
+      if (anyChaired) {
+        for (const p of all) {
+          if (p.status === 'chaired') {
+            p.status = 'eliminated';
+            p.chairTimer = 0;
+            if (p.chairId) {
+              const ch = this.chairs.find((c) => c.id === p.chairId);
+              if (ch) ch.occupantId = null;
+              p.chairId = null;
+            }
+          }
+        }
+      }
       this.finishRound();
     }
   }
@@ -2009,9 +2471,11 @@ export class GameEngine {
     this.hidingSpots = [];
     this.pallets = [];
     this.chairs = [];
+    this.chests = [];
     this.traps = [];
     this.entityPath = [];
     this.activeChannels.clear();
+    this.holdingInteract.clear();
     this.botAI.clear();
     this.checkedSpots.clear();
     this.shrineLastScouted.clear();
@@ -2035,8 +2499,11 @@ export class GameEngine {
       outcome: this.outcome,
       theme: this.theme,
       mapSeed: this.mapSeed,
+      isMatchmaking: this.isMatchmaking,
+      matchmakingCountdown: this.matchmakingCountdown,
       roundDuration: this.roundDuration,
       timeRemaining: this.timeRemaining,
+      startCountdown: Math.max(0, Math.round(this.startCountdown * 10) / 10),
       endedByTimeout: this.endedByTimeout,
       readyCount: this.loadedHumans.size,
       humanTotal: Math.max(1, connectedHumans),
@@ -2051,6 +2518,8 @@ export class GameEngine {
       shrines: this.shrines,
       pallets: this.pallets,
       chairs: this.chairs,
+      chests: this.chests,
+      hatch: this.hatch,
       exitGates: this.exitGates,
       traps: this.traps,
     };

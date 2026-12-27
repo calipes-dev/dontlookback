@@ -56,7 +56,9 @@ export interface PlayerVitals {
 interface SceneCallbacks {
   onSendInput: (input: PlayerInputPayload) => void;
   onInteract: () => void;
+  onStopInteract?: () => void;
   onUseSkill: () => void;
+  onFlashlightBlind?: () => void;
   onPromptChange: (prompt: string | null) => void;
   onFlashlightChange: (on: boolean) => void;
   onPointerLockChange: (locked: boolean) => void;
@@ -73,17 +75,33 @@ export class HorrorScene {
 
   private map: GeneratedMap | null = null;
   private worldGroup = new THREE.Group();
-  private doorMeshes = new Map<string, { pivot: THREE.Group; handle: THREE.Group; anim: number }>();
+  private numpadTex: THREE.CanvasTexture | null = null;
+  private doorMeshes = new Map<
+    string,
+    {
+      pivot: THREE.Group;
+      handle: THREE.Group;
+      anim: number;
+      numpads: { screenMat: THREE.MeshBasicMaterial; ledMat: THREE.MeshBasicMaterial; activeKey: THREE.Mesh }[];
+    }
+  >();
   private hidingSpotMeshes = new Map<
     string,
     { doorL?: THREE.Group; doorR?: THREE.Group; anim: number }
   >();
   private shrineMeshes = new Map<
     string,
-    { crystal: THREE.Mesh; ring: THREE.Mesh; mat: THREE.MeshStandardMaterial }
+    {
+      crystal: THREE.Mesh;
+      ring: THREE.Mesh;
+      mat: THREE.MeshStandardMaterial;
+      numpads: { screenMat: THREE.MeshBasicMaterial; ledMat: THREE.MeshBasicMaterial; activeKey: THREE.Mesh }[];
+    }
   >();
   private palletMeshes = new Map<string, { pivot: THREE.Group; group: THREE.Group; anim: number }>();
   private chairMeshes = new Map<string, { group: THREE.Group; ropes: THREE.Group }>();
+  private chestMeshes = new Map<string, { group: THREE.Group; lid: THREE.Group; anim: number }>();
+  private hatchMesh: { group: THREE.Group; glowMat: THREE.MeshBasicMaterial } | null = null;
   private exitGateMeshes = new Map<string, { signMat: THREE.MeshBasicMaterial; light: THREE.PointLight }>();
   private trapMeshes = new Map<string, { jawL: THREE.Mesh; jawR: THREE.Mesh }>();
   private critters: ArticulatedCritter[] = [];
@@ -110,14 +128,22 @@ export class HorrorScene {
   private localPlayerRole: SurvivorRole | null = null;
   private creatureMesh: THREE.Group | null = null;
   private entitySilhouette: THREE.Group | null = null;
-  private activeVfx: {
+  // Pre-allocated zero-GC pooled Skill VFX (zero runtime Geometry/Material creation -> 60 FPS on mobile!)
+  private vfxPool: {
+    active: boolean;
     group: THREE.Group;
+    ring: THREE.Mesh;
+    halo: THREE.Mesh;
+    motes: THREE.Mesh[];
+    mat: THREE.MeshBasicMaterial;
     kind: SkillVfxKind;
     age: number;
     maxAge: number;
     maxScale: number;
-    motes: THREE.Object3D[];
   }[] = [];
+  private isMobileGpu = false;
+  private blindCharge = 0;
+  private blindCooldown = 0;
   private skillCastTimers = new Map<string, number>();
   private hitShakeTimer = 0;
   private ceilingLights: { x: number; z: number; color: number; mesh: THREE.Mesh; flickering: boolean; broken: boolean }[] = [];
@@ -157,6 +183,8 @@ export class HorrorScene {
   private mobileMove = { x: 0, y: 0 };
   private mobileRunning = false;
   private mobileCrouching = false;
+  private holdingInteract = false;
+  private mobileHoldingInteract = false;
   private currentEyeHeight = 1.65;
   private battery = 100;
   private stamina = 100;
@@ -190,7 +218,17 @@ export class HorrorScene {
     );
     this.scene.add(this.camera);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.isMobileGpu =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window ||
+        navigator.maxTouchPoints > 0 ||
+        Math.min(window.innerWidth, window.innerHeight) <= 540);
+
+    // Disable costly MSAA on mobile GPUs for +35% higher frame rates!
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isMobileGpu,
+      powerPreference: 'high-performance',
+    });
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.32;
@@ -234,6 +272,7 @@ export class HorrorScene {
     }
 
     this.scene.add(this.worldGroup);
+    this.initVfxPool();
     this.createParticles();
     this.applyQuality(this.quality);
     this.setupMenuHallway();
@@ -241,6 +280,7 @@ export class HorrorScene {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('mousemove', this.handleMouseMove);
 
@@ -251,7 +291,14 @@ export class HorrorScene {
   public applyQuality(quality: VideoQuality): void {
     this.quality = quality;
     const dpr = window.devicePixelRatio || 1;
-    // Smooth 60 FPS quality settings (lean pixel ratios + shadow pass only on Ultra)
+    // Mobile-friendly lean pixel ratios (60 FPS target!)
+    if (this.isMobileGpu) {
+      const mobileCap = quality === 'low' ? 0.75 : quality === 'medium' ? 0.92 : 1.05;
+      this.renderer.setPixelRatio(Math.min(dpr, mobileCap));
+      this.renderer.shadowMap.enabled = false;
+      this.flashlight.castShadow = false;
+      return;
+    }
     if (quality === 'low') {
       this.renderer.setPixelRatio(Math.min(dpr, 0.85));
       this.renderer.shadowMap.enabled = false;
@@ -269,6 +316,59 @@ export class HorrorScene {
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.flashlight.castShadow = true;
+    }
+  }
+
+  /** Pre-allocates reusable pooled 3D VFX meshes once at startup (ZERO lag/GC during skill casts!) */
+  private initVfxPool(): void {
+    const poolSize = this.isMobileGpu ? 3 : 5;
+    const ringGeo = new THREE.RingGeometry(0.45, 0.78, 20);
+    const haloGeo = new THREE.TorusGeometry(0.92, 0.045, 6, 20);
+    const moteGeo = new THREE.OctahedronGeometry(0.11, 0);
+
+    for (let s = 0; s < poolSize; s++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      });
+      const group = new THREE.Group();
+      group.visible = false;
+
+      const ring = new THREE.Mesh(ringGeo, mat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.1;
+
+      const halo = new THREE.Mesh(haloGeo, mat);
+      halo.rotation.x = Math.PI / 2;
+      halo.position.y = 0.85;
+
+      const motes: THREE.Mesh[] = [];
+      const moteCount = this.isMobileGpu ? 4 : 6;
+      for (let m = 0; m < moteCount; m++) {
+        const mesh = new THREE.Mesh(moteGeo, mat);
+        group.add(mesh);
+        motes.push(mesh);
+      }
+
+      group.add(ring, halo);
+      this.scene.add(group);
+      this.vfxPool.push({
+        active: false,
+        group,
+        ring,
+        halo,
+        motes,
+        mat,
+        kind: 'heal',
+        age: 0,
+        maxAge: 1,
+        maxScale: 4,
+      });
     }
   }
 
@@ -364,6 +464,8 @@ export class HorrorScene {
     this.mobileMove = { x: 0, y: 0 };
     this.mobileRunning = false;
     this.mobileCrouching = false;
+    this.holdingInteract = false;
+    this.mobileHoldingInteract = false;
     this.yaw = 0;
     this.pitch = 0;
     this.targetYaw = 0;
@@ -545,19 +647,15 @@ export class HorrorScene {
       const gateLight = new THREE.PointLight(0xdc2626, 2.2, 11);
       gateLight.position.set(0, 2.35, 0);
 
-      // Keypad switch box beside gate
-      const keypad = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.36, 0.16),
-        new THREE.MeshStandardMaterial({ color: 0x18181b, metalness: 0.7, roughness: 0.4 })
-      );
-      keypad.position.set(1.25, 1.32, 0.15);
-
-      exitGroup.add(postL, postR, header, signMesh, gateLight, keypad);
+      // Keypad switch box beside gate (upgraded with illuminated 3x4 numpad!)
+      const gatePad = this.buildNumpadUnit(0x38bdf8);
+      gatePad.group.position.set(1.25, 1.24, 0.16);
+      exitGroup.add(postL, postR, header, signMesh, gateLight, gatePad.group);
       this.worldGroup.add(exitGroup);
       this.exitGateMeshes.set(gate.id, { signMat, light: gateLight });
     }
 
-    // Doors (side-hinged inside full 3D frame with rotating lever handle)
+    // Doors (side-hinged inside full 3D frame with rotating lever handle + illuminated security numpads on both sides!)
     const doorMat = new THREE.MeshStandardMaterial({ color: 0x473222, roughness: 0.72 });
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x241a14, roughness: 0.85 });
     const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a345, metalness: 0.85, roughness: 0.25 });
@@ -579,6 +677,14 @@ export class HorrorScene {
       const lintel = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.34, 0.22, 0.28), frameMat);
       lintel.position.set(0, 2.95, 0);
       container.add(jambL, jambR, lintel);
+
+      // Mounted 3x4 illuminated security numpads on BOTH sides of the right jamb at hand height!
+      const doorPadFront = this.buildNumpadUnit(0xf43f5e);
+      doorPadFront.group.position.set(doorW / 2 + 0.08, 1.24, 0.165);
+      const doorPadBack = this.buildNumpadUnit(0xf43f5e);
+      doorPadBack.group.position.set(doorW / 2 + 0.08, 1.24, -0.165);
+      doorPadBack.group.rotation.y = Math.PI;
+      container.add(doorPadFront.group, doorPadBack.group);
 
       // Side-hinged pivot
       const pivot = new THREE.Group();
@@ -610,7 +716,12 @@ export class HorrorScene {
 
       container.add(pivot);
       this.worldGroup.add(container);
-      this.doorMeshes.set(d.id, { pivot, handle: handleGroup, anim: 0 });
+      this.doorMeshes.set(d.id, {
+        pivot,
+        handle: handleGroup,
+        anim: 0,
+        numpads: [doorPadFront, doorPadBack],
+      });
     }
 
     // Detailed Interactive Hiding Spots (Lockers, Cabinets, Tables)
@@ -939,9 +1050,23 @@ export class HorrorScene {
       const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.06, 0.06), brassMat);
       crossH.position.y = 2.98;
 
-      sg.add(base, pillar, cap, crystal, ring, crossV, crossH);
+      // Illuminated 3x4 Cipher Numpad Consoles mounted at hand height on front & back of every Shrine!
+      const shrinePadF = this.buildNumpadUnit(0xf43f5e);
+      shrinePadF.group.position.set(0, 1.18, 0.42);
+      shrinePadF.group.rotation.x = -0.32;
+      const shrinePadB = this.buildNumpadUnit(0xf43f5e);
+      shrinePadB.group.position.set(0, 1.18, -0.42);
+      shrinePadB.group.rotation.y = Math.PI;
+      shrinePadB.group.rotation.x = -0.32;
+
+      sg.add(base, pillar, cap, crystal, ring, crossV, crossH, shrinePadF.group, shrinePadB.group);
       this.worldGroup.add(sg);
-      this.shrineMeshes.set(sh.id, { crystal, ring, mat: crystalMat });
+      this.shrineMeshes.set(sh.id, {
+        crystal,
+        ring,
+        mat: crystalMat,
+        numpads: [shrinePadF, shrinePadB],
+      });
     }
 
     // ---- 10 WOODEN PALLETS (Kiting Barricades that slam down & stun Entity!) ----
@@ -1119,6 +1244,47 @@ export class HorrorScene {
     const env = populateEnvironmentDetails(this.worldGroup, this.map);
     this.ceilingFans = env.fans;
     this.parkAnims = env.parkAnims;
+
+    // 3 Mystery Horror Supply Chests (weathered oak + brass trim + animated lid!)
+    const chestWoodMat = new THREE.MeshStandardMaterial({ color: 0x4a2e1a, roughness: 0.88 });
+    const chestIronMat = new THREE.MeshStandardMaterial({ color: 0x3b3d42, metalness: 0.72, roughness: 0.35 });
+    const chestGoldMat = new THREE.MeshStandardMaterial({ color: 0xd4a345, metalness: 0.8, roughness: 0.3 });
+    for (const ch of this.map.chests) {
+      const cg = new THREE.Group();
+      cg.position.set(ch.x, 0, ch.z);
+      cg.rotation.y = ch.rotation;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.44, 0.56), chestWoodMat);
+      base.position.y = 0.22;
+      const bandL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.46, 0.58), chestIronMat);
+      bandL.position.set(-0.28, 0.22, 0);
+      const bandR = bandL.clone();
+      bandR.position.x = 0.28;
+      const clasp = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.06), chestGoldMat);
+      clasp.position.set(0, 0.4, 0.29);
+
+      const lidPivot = new THREE.Group();
+      lidPivot.position.set(0, 0.44, -0.28);
+      const lidMesh = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.16, 0.58), chestWoodMat);
+      lidMesh.position.set(0, 0.08, 0.28);
+      lidPivot.add(lidMesh);
+
+      cg.add(base, bandL, bandR, clasp, lidPivot);
+      this.worldGroup.add(cg);
+      this.chestMeshes.set(ch.id, { group: cg, lid: lidPivot, anim: 0 });
+    }
+
+    // Secret Escape Hatch (hidden until 2+ shrines cleansed or 1 survivor remains!)
+    const hatchGroup = new THREE.Group();
+    hatchGroup.position.set(this.map.hatch.x, 0.03, this.map.hatch.z);
+    hatchGroup.visible = false;
+    const hatchRim = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.08, 1.75), chestIronMat);
+    const hatchGlowMat = new THREE.MeshBasicMaterial({ color: 0x3f3f46 });
+    const hatchCore = new THREE.Mesh(new THREE.PlaneGeometry(1.38, 1.38), hatchGlowMat);
+    hatchCore.rotation.x = -Math.PI / 2;
+    hatchCore.position.y = 0.05;
+    hatchGroup.add(hatchRim, hatchCore);
+    this.worldGroup.add(hatchGroup);
+    this.hatchMesh = { group: hatchGroup, glowMat: hatchGlowMat };
 
     // Creature + RED Through-Wall Silhouette (activates when ANY survivor spots the Entity!)
     this.creatureMesh = this.buildCreatureMesh();
@@ -1659,6 +1825,10 @@ export class HorrorScene {
     this.mobileCrouching = crouching;
   }
 
+  public setMobileHoldingInteract(holding: boolean): void {
+    this.mobileHoldingInteract = holding;
+  }
+
   public toggleFlashlight(): void {
     const local = this.roomState?.players.find((p) => p.id === this.localId);
     if (local?.isHiding || local?.status !== 'alive') return;
@@ -1674,8 +1844,20 @@ export class HorrorScene {
 
   public triggerSkillVfx(kind: SkillVfxKind, x?: number, z?: number, casterId?: string): void {
     if (casterId) {
-      this.skillCastTimers.set(casterId, 0.7);
+      this.skillCastTimers.set(casterId, 0.65);
     }
+    const vx = x ?? this.pos.x;
+    const vz = z ?? this.pos.z;
+
+    if (kind === 'bonk') {
+      this.hitShakeTimer = 0.34;
+    }
+
+    // Distance-cull far AI bot skill VFX (>26m) to preserve mobile 60 FPS!
+    if (Math.hypot(vx - this.pos.x, vz - this.pos.z) > 26) {
+      return;
+    }
+
     const colorMap: Record<SkillVfxKind, number> = {
       heal: 0x10b981,
       speed: 0xfbbf24,
@@ -1684,148 +1866,34 @@ export class HorrorScene {
       bonk: 0xef4444,
     };
     const hex = colorMap[kind];
-    if (kind === 'bonk') {
-      this.hitShakeTimer = 0.36;
-    } else if (kind === 'heal' || kind === 'stun' || kind === 'decode' || kind === 'speed') {
+    if (kind !== 'bonk' && !this.isMobileGpu) {
       if (this.holyLightFlash) this.holyLightFlash.color.setHex(hex);
-      this.holyFlashIntensity = Math.max(this.holyFlashIntensity, kind === 'stun' ? 7.0 : 4.2);
+      this.holyFlashIntensity = Math.max(this.holyFlashIntensity, kind === 'stun' ? 6.0 : 3.5);
     }
 
-    const vx = x ?? this.pos.x;
-    const vz = z ?? this.pos.z;
-    const group = new THREE.Group();
-    group.position.set(vx, 0, vz);
-    const motes: THREE.Object3D[] = [];
-
-    const makeMat = (color: number, opacity: number) =>
-      new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        fog: false,
-      });
-
-    // Primary ground wave ring
-    const ring1 = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.78, 28), makeMat(hex, 0.9));
-    ring1.name = 'mainRing';
-    ring1.rotation.x = -Math.PI / 2;
-    ring1.position.y = 0.1;
-    group.add(ring1);
-
-    if (kind === 'heal') {
-      const ring2 = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.42, 24), makeMat(0x6ee7b7, 0.75));
-      ring2.name = 'subRing';
-      ring2.rotation.x = -Math.PI / 2;
-      ring2.position.y = 0.14;
-      const dome = new THREE.Mesh(
-        new THREE.SphereGeometry(1.1, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2),
-        makeMat(0x10b981, 0.28)
-      );
-      dome.name = 'dome';
-      dome.position.y = 0.05;
-      group.add(ring2, dome);
-
-      for (let i = 0; i < 6; i++) {
-        const cross = new THREE.Group();
-        const a = (i / 6) * Math.PI * 2;
-        const m = makeMat(0x6ee7b7, 0.95);
-        const cv = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.26, 0.04), m);
-        const ch = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 0.04), m);
-        cross.add(cv, ch);
-        cross.position.set(Math.cos(a) * 1.15, 0.4 + (i % 2) * 0.35, Math.sin(a) * 1.15);
-        cross.userData.angle = a;
-        cross.userData.radius = 1.15;
-        group.add(cross);
-        motes.push(cross);
-      }
-    } else if (kind === 'decode') {
-      const glyphA = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.04, 8, 28), makeMat(0x38bdf8, 0.9));
-      glyphA.name = 'spinA';
-      glyphA.rotation.x = Math.PI / 2;
-      glyphA.position.y = 0.85;
-      const glyphB = new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.035, 8, 24), makeMat(0xfbbf24, 0.85));
-      glyphB.name = 'spinB';
-      glyphB.rotation.x = Math.PI / 2;
-      glyphB.position.y = 1.45;
-      group.add(glyphA, glyphB);
-
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        const shard = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.11, 0),
-          makeMat(i % 2 === 0 ? 0x7dd3fc : 0xfde047, 0.92)
-        );
-        shard.scale.set(0.55, 1.9, 0.55);
-        shard.position.set(Math.cos(a) * 0.95, 0.35, Math.sin(a) * 0.95);
-        shard.userData.angle = a;
-        shard.userData.radius = 0.95;
-        group.add(shard);
-        motes.push(shard);
-      }
-    } else if (kind === 'stun') {
-      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.85, 20, 14), makeMat(0xfef9c3, 0.5));
-      sphere.name = 'dome';
-      sphere.position.y = 1.1;
-      const rayRing = new THREE.Mesh(new THREE.RingGeometry(0.6, 1.35, 16), makeMat(0xfde047, 0.85));
-      rayRing.name = 'subRing';
-      rayRing.rotation.x = -Math.PI / 2;
-      rayRing.position.y = 1.05;
-      group.add(sphere, rayRing);
-
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        const ray = new THREE.Mesh(new THREE.ConeGeometry(0.09, 1.3, 5), makeMat(0xffffff, 0.9));
-        ray.position.set(Math.cos(a) * 0.8, 1.1, Math.sin(a) * 0.8);
-        ray.rotation.z = -Math.cos(a) * (Math.PI / 2);
-        ray.rotation.x = Math.sin(a) * (Math.PI / 2);
-        ray.userData.angle = a;
-        ray.userData.radius = 0.8;
-        group.add(ray);
-        motes.push(ray);
-      }
-    } else if (kind === 'speed') {
-      for (let i = 0; i < 3; i++) {
-        const ribbon = new THREE.Mesh(
-          new THREE.TorusGeometry(0.85 + i * 0.25, 0.045, 6, 26, Math.PI * 1.4),
-          makeMat(i === 1 ? 0xfef08a : 0xf59e0b, 0.85)
-        );
-        ribbon.rotation.x = Math.PI / 2 + (i - 1) * 0.14;
-        ribbon.position.y = 0.35 + i * 0.45;
-        ribbon.userData.angle = i * 2.1;
-        ribbon.userData.radius = 0.85 + i * 0.25;
-        group.add(ribbon);
-        motes.push(ribbon);
-      }
-    } else {
-      const pillar = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.35, 0.75, 2.1, 12, 1, true),
-        makeMat(0xdc2626, 0.48)
-      );
-      pillar.name = 'dome';
-      pillar.position.y = 1.05;
-      group.add(pillar);
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        const spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), makeMat(0xf87171, 0.95));
-        spark.position.set(Math.cos(a) * 0.45, 1.15, Math.sin(a) * 0.45);
-        spark.userData.angle = a;
-        spark.userData.radius = 0.45;
-        group.add(spark);
-        motes.push(spark);
-      }
+    // Grab an idle or oldest pre-allocated pool slot (ZERO geometry/material allocation!)
+    let slot = this.vfxPool.find((s) => !s.active);
+    if (!slot) {
+      slot = this.vfxPool.reduce((oldest, cur) => (cur.age > oldest.age ? cur : oldest), this.vfxPool[0]);
     }
+    if (!slot) return;
 
-    this.worldGroup.add(group);
-    this.activeVfx.push({
-      group,
-      kind,
-      age: 0,
-      maxAge: kind === 'bonk' ? 0.55 : kind === 'stun' ? 1.15 : 1.35,
-      maxScale: kind === 'bonk' ? 2.6 : kind === 'stun' ? 7.8 : kind === 'speed' ? 6.8 : 5.8,
-      motes,
+    slot.active = true;
+    slot.kind = kind;
+    slot.age = 0;
+    slot.maxAge = kind === 'bonk' ? 0.5 : kind === 'stun' ? 0.95 : 1.1;
+    slot.maxScale = kind === 'bonk' ? 2.2 : kind === 'stun' ? 5.6 : kind === 'speed' ? 5.0 : 4.4;
+    slot.mat.color.setHex(hex);
+    slot.mat.opacity = 0.88;
+    slot.group.position.set(vx, 0, vz);
+    slot.group.visible = true;
+    slot.ring.scale.set(1, 1, 1);
+    slot.halo.scale.set(1, 1, 1);
+    slot.halo.position.y = kind === 'decode' ? 1.15 : 0.7;
+    slot.motes.forEach((m, idx) => {
+      const a = (idx / slot!.motes.length) * Math.PI * 2;
+      m.position.set(Math.cos(a) * 0.85, 0.35 + (idx % 2) * 0.25, Math.sin(a) * 0.85);
+      m.scale.setScalar(kind === 'decode' ? 1.1 : 0.95);
     });
   }
 
@@ -1843,6 +1911,105 @@ export class HorrorScene {
     this.spectateIndex++;
   }
 
+  private getNumpadTexture(): THREE.CanvasTexture {
+    if (this.numpadTex) return this.numpadTex;
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 160;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#111318';
+      ctx.fillRect(0, 0, 128, 160);
+      ctx.strokeStyle = '#3f4552';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, 124, 156);
+      const labels = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+      ctx.font = 'bold 20px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 3; c++) {
+          const x = 14 + c * 36;
+          const y = 12 + r * 36;
+          ctx.fillStyle = '#232732';
+          ctx.fillRect(x, y, 28, 28);
+          ctx.strokeStyle = '#525b6e';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(x, y, 28, 28);
+          ctx.fillStyle = '#e4e4e7';
+          ctx.fillText(labels[r * 3 + c], x + 14, y + 15);
+        }
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.numpadTex = tex;
+    return tex;
+  }
+
+  /** Builds a realistic 3D illuminated 3x4 keypad console (shared across Shrines, Doors & Exit Gates) */
+  private buildNumpadUnit(initialColorHex: number): {
+    group: THREE.Group;
+    screenMat: THREE.MeshBasicMaterial;
+    ledMat: THREE.MeshBasicMaterial;
+    activeKey: THREE.Mesh;
+  } {
+    const group = new THREE.Group();
+    const housingMat = new THREE.MeshStandardMaterial({
+      color: 0x181a20,
+      metalness: 0.72,
+      roughness: 0.36,
+    });
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.055), housingMat);
+    group.add(housing);
+
+    // Top illuminated status LCD display
+    const screenMat = new THREE.MeshBasicMaterial({ color: initialColorHex });
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 0.052), screenMat);
+    screen.position.set(-0.02, 0.118, 0.03);
+    group.add(screen);
+
+    // Status LED dot beside screen
+    const ledMat = new THREE.MeshBasicMaterial({ color: initialColorHex });
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.014, 6, 6), ledMat);
+    led.position.set(0.082, 0.118, 0.032);
+    group.add(led);
+
+    // Legible 3x4 tactile numpad faceplate (1-9, *, 0, #)
+    const faceMat = new THREE.MeshStandardMaterial({
+      map: this.getNumpadTexture(),
+      roughness: 0.55,
+      metalness: 0.25,
+    });
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.19, 0.22), faceMat);
+    face.position.set(0, -0.032, 0.03);
+    group.add(face);
+
+    // Raised physical 3D keycap bumps (3x4 grid)
+    const keyGeo = new THREE.BoxGeometry(0.036, 0.036, 0.014);
+    const keyMat = new THREE.MeshStandardMaterial({ color: 0x2c313d, roughness: 0.5, metalness: 0.35 });
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 3; c++) {
+        const key = new THREE.Mesh(keyGeo, keyMat);
+        key.position.set((c - 1) * 0.054, 0.044 - r * 0.051, 0.031);
+        group.add(key);
+      }
+    }
+
+    // Glowing active-key highlight box (jumps from key to key while a player is pressing the numpad!)
+    const activeKeyMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const activeKey = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.042, 0.018), activeKeyMat);
+    activeKey.position.set(0, 0.044, 0.033);
+    activeKey.visible = false;
+    group.add(activeKey);
+
+    return { group, screenMat, ledMat, activeKey };
+  }
+
   private clearWorld(): void {
     while (this.worldGroup.children.length > 0) {
       this.worldGroup.remove(this.worldGroup.children[0]);
@@ -1852,6 +2019,8 @@ export class HorrorScene {
     this.shrineMeshes.clear();
     this.palletMeshes.clear();
     this.chairMeshes.clear();
+    this.chestMeshes.clear();
+    this.hatchMesh = null;
     this.exitGateMeshes.clear();
     this.trapMeshes.clear();
     this.critters = [];
@@ -1862,7 +2031,12 @@ export class HorrorScene {
     this.localPlayerMesh = null;
     this.localPlayerRole = null;
     this.entitySilhouette = null;
-    this.activeVfx = [];
+    for (const s of this.vfxPool) {
+      s.active = false;
+      s.group.visible = false;
+    }
+    this.blindCharge = 0;
+    this.blindCooldown = 0;
     this.skillCastTimers.clear();
     this.hitShakeTimer = 0;
     this.ceilingLights = [];
@@ -1915,6 +2089,7 @@ export class HorrorScene {
     this.keysPressed.add(code);
     if (e.repeat) return;
     if (code === 'KeyE') {
+      this.holdingInteract = true;
       this.callbacks.onInteract();
     } else if (code === 'KeyQ') {
       this.callbacks.onUseSkill();
@@ -1927,6 +2102,18 @@ export class HorrorScene {
 
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keysPressed.delete(e.code);
+    if (e.code === 'KeyE' && this.holdingInteract) {
+      this.holdingInteract = false;
+      this.callbacks.onStopInteract?.();
+    }
+  };
+
+  private handleWindowBlur = (): void => {
+    this.keysPressed.clear();
+    if (this.holdingInteract) {
+      this.holdingInteract = false;
+      this.callbacks.onStopInteract?.();
+    }
   };
 
   private loop = (): void => {
@@ -2086,6 +2273,35 @@ export class HorrorScene {
       entry.pivot.rotation.y = entry.anim * (Math.PI * 0.48);
       const isMoving = Math.abs(target - prev) > 0.03;
       entry.handle.rotation.z = isMoving ? -0.45 : 0;
+
+      // Animate Door Numpad LEDs & glowing key-presses while a survivor is unlocking/closing this door!
+      const dc = gridToWorld(d.gx, d.gz);
+      const beingTyped = this.roomState.players.some(
+        (pl) =>
+          pl.status === 'alive' &&
+          (pl.actionLabel === 'Opening Door' || pl.actionLabel === 'Closing Door') &&
+          Math.hypot(pl.x - dc.x, pl.z - dc.z) < 3.2
+      );
+      const tKey = Math.floor(nowMs / 105);
+      for (const pad of entry.numpads) {
+        if (beingTyped) {
+          pad.screenMat.color.setHex(0x38bdf8);
+          pad.ledMat.color.setHex(tKey % 2 === 0 ? 0xfbbf24 : 0x38bdf8);
+          const idx = (tKey * 7 + d.gx * 3 + d.gz) % 12;
+          const col = idx % 3;
+          const row = Math.floor(idx / 3);
+          pad.activeKey.visible = true;
+          pad.activeKey.position.set((col - 1) * 0.054, 0.044 - row * 0.051, 0.034);
+        } else if (d.isOpen) {
+          pad.screenMat.color.setHex(0x34d399);
+          pad.ledMat.color.setHex(0x34d399);
+          pad.activeKey.visible = false;
+        } else {
+          pad.screenMat.color.setHex(0x991b1b);
+          pad.ledMat.color.setHex(0xef4444);
+          pad.activeKey.visible = false;
+        }
+      }
     }
 
     // Animate hinged locker & cabinet doors
@@ -2102,12 +2318,21 @@ export class HorrorScene {
       }
     }
 
-    // Animate Cursed Shrines (crimson -> amber -> emerald glow & faster spin while cleansing)
+    // Animate Cursed Shrines (crimson -> amber -> emerald glow, faster spin & live numpad key flashes while decoding!)
     const tSec = nowMs / 1000;
+    const tShrineKey = Math.floor(nowMs / 95);
     for (const sh of this.roomState.shrines) {
       const sm = this.shrineMeshes.get(sh.id);
       if (!sm) continue;
-      const spin = sh.completed ? 0.9 : sh.progress > 0 ? 3.8 : 1.5;
+      const beingDecoded =
+        !sh.completed &&
+        this.roomState.players.some(
+          (pl) =>
+            pl.status === 'alive' &&
+            pl.actionLabel === 'Cleansing Shrine' &&
+            Math.hypot(pl.x - sh.x, pl.z - sh.z) < 3.9
+        );
+      const spin = sh.completed ? 0.9 : beingDecoded ? 5.2 : sh.progress > 0 ? 3.2 : 1.5;
       sm.crystal.rotation.y += dt * spin;
       sm.crystal.position.y = 2.02 + Math.sin(tSec * 2.8 + sh.x) * 0.08;
       sm.ring.rotation.z += dt * spin * 1.3;
@@ -2120,6 +2345,31 @@ export class HorrorScene {
       } else {
         sm.mat.color.setHex(0xf43f5e);
         sm.mat.emissive.setHex(0xe11d48);
+      }
+
+      for (const pad of sm.numpads) {
+        if (sh.completed) {
+          pad.screenMat.color.setHex(0x34d399);
+          pad.ledMat.color.setHex(0x34d399);
+          pad.activeKey.visible = false;
+        } else if (beingDecoded) {
+          pad.screenMat.color.setHex(0x38bdf8);
+          pad.ledMat.color.setHex(tShrineKey % 2 === 0 ? 0xfbbf24 : 0x38bdf8);
+          const idx = (tShrineKey * 5 + Math.round(sh.x + sh.z)) % 12;
+          const safeIdx = ((idx % 12) + 12) % 12;
+          const col = safeIdx % 3;
+          const row = Math.floor(safeIdx / 3);
+          pad.activeKey.visible = true;
+          pad.activeKey.position.set((col - 1) * 0.054, 0.044 - row * 0.051, 0.034);
+        } else if (sh.progress > 0) {
+          pad.screenMat.color.setHex(0xd97706);
+          pad.ledMat.color.setHex(0xfbbf24);
+          pad.activeKey.visible = false;
+        } else {
+          pad.screenMat.color.setHex(0x991b1b);
+          pad.ledMat.color.setHex(0xf43f5e);
+          pad.activeKey.visible = false;
+        }
       }
     }
 
@@ -2173,88 +2423,51 @@ export class HorrorScene {
     this.yaw += (this.targetYaw - this.yaw) * camSmooth;
     this.pitch += (this.targetPitch - this.pitch) * camSmooth;
 
-    // Update bespoke multi-layered 3D Skill & Bonk VFX bursts
-    for (let i = this.activeVfx.length - 1; i >= 0; i--) {
-      const fx = this.activeVfx[i];
+    // Animate Mystery Supply Chests & Secret Escape Hatch
+    for (const ch of this.roomState.chests ?? []) {
+      const entry = this.chestMeshes.get(ch.id);
+      if (!entry) continue;
+      const target = ch.opened ? 1 : ch.openProgress > 0 ? (ch.openProgress / 100) * 0.45 : 0;
+      entry.anim += (target - entry.anim) * Math.min(1, dt * 8);
+      entry.lid.rotation.x = -entry.anim * (Math.PI * 0.58);
+    }
+    if (this.hatchMesh && this.roomState.hatch) {
+      this.hatchMesh.group.visible = this.roomState.hatch.revealed;
+      if (this.roomState.hatch.isOpen) {
+        const pulse = 0.7 + Math.sin(tSec * 5) * 0.3;
+        this.hatchMesh.glowMat.color.setRGB(0.06 * pulse, 0.85 * pulse, 0.5 * pulse);
+      } else {
+        this.hatchMesh.glowMat.color.setHex(0x27272a);
+      }
+    }
+
+    // Update zero-allocation pooled Skill VFX (direct transform math, ZERO traverse/alloc!)
+    for (const fx of this.vfxPool) {
+      if (!fx.active) continue;
       fx.age += dt;
       const pct = Math.min(1, fx.age / fx.maxAge);
       const fade = Math.max(0, 1 - pct);
 
-      const mainRing = fx.group.getObjectByName('mainRing');
-      if (mainRing) {
-        const s = 1 + pct * fx.maxScale;
-        mainRing.scale.set(s, s, 1);
-      }
-      const subRing = fx.group.getObjectByName('subRing');
-      if (subRing) {
-        const s = 1 + pct * (fx.maxScale * 0.72);
-        subRing.scale.set(s, s, 1);
-        subRing.rotation.z += dt * 3.5;
-      }
-      const dome = fx.group.getObjectByName('dome');
-      if (dome) {
-        const ds = 1 + pct * (fx.kind === 'stun' ? 5.2 : 2.1);
-        dome.scale.set(ds, ds * (fx.kind === 'bonk' ? 0.65 : 1), ds);
-      }
-      const spinA = fx.group.getObjectByName('spinA');
-      if (spinA) {
-        spinA.rotation.z += dt * 4.5;
-        spinA.position.y = 0.85 + pct * 1.1;
-      }
-      const spinB = fx.group.getObjectByName('spinB');
-      if (spinB) {
-        spinB.rotation.z -= dt * 6.0;
-        spinB.position.y = 1.45 - pct * 0.55;
-      }
+      const s = 1 + pct * fx.maxScale;
+      fx.ring.scale.set(s, s, 1);
+      const hs = 1 + pct * (fx.kind === 'stun' ? 4.2 : 2.0);
+      fx.halo.scale.set(hs, hs, 1);
+      fx.halo.rotation.z += dt * (fx.kind === 'speed' ? 8.0 : 4.2);
+      fx.halo.position.y = 0.45 + pct * 1.35;
 
-      for (const mote of fx.motes) {
-        const baseA = (mote.userData.angle as number) || 0;
-        const baseR = (mote.userData.radius as number) || 1;
-        if (fx.kind === 'speed') {
-          mote.rotation.z += dt * 8.5;
-          mote.position.y += dt * 1.45;
-          const s = 1 + pct * 1.8;
-          mote.scale.set(s, s, 1);
-        } else if (fx.kind === 'stun') {
-          const r = baseR + pct * 4.6;
-          mote.position.x = Math.cos(baseA) * r;
-          mote.position.z = Math.sin(baseA) * r;
-        } else if (fx.kind === 'bonk') {
-          const r = baseR + pct * 2.2;
-          mote.position.x = Math.cos(baseA) * r;
-          mote.position.z = Math.sin(baseA) * r;
-          mote.position.y = 1.15 + Math.sin(pct * Math.PI) * 0.65;
-          mote.rotation.y += dt * 9;
-        } else {
-          const spinAng = baseA + pct * Math.PI * 1.6;
-          const r = baseR + pct * 1.25;
-          mote.position.x = Math.cos(spinAng) * r;
-          mote.position.z = Math.sin(spinAng) * r;
-          mote.position.y += dt * 1.65;
-          mote.rotation.y += dt * 4.2;
-        }
+      const count = fx.motes.length;
+      for (let m = 0; m < count; m++) {
+        const mote = fx.motes[m];
+        const a = (m / count) * Math.PI * 2 + pct * (fx.kind === 'speed' ? 6.5 : 3.2);
+        const r = 0.75 + pct * (fx.kind === 'stun' ? 3.8 : 1.6);
+        mote.position.set(Math.cos(a) * r, 0.35 + pct * 1.85 + (m % 2) * 0.25, Math.sin(a) * r);
+        mote.rotation.y += dt * 5;
       }
-
-      fx.group.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.isMesh && mesh.material) {
-          const mat = mesh.material as THREE.MeshBasicMaterial;
-          if (typeof mat.opacity === 'number') {
-            mat.opacity = Math.min(mat.opacity, fade * 0.92);
-          }
-        }
-      });
+      fx.mat.opacity = fade * 0.85;
 
       if (fx.age >= fx.maxAge) {
-        this.worldGroup.remove(fx.group);
-        fx.group.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (mesh.isMesh) {
-            mesh.geometry?.dispose();
-            (mesh.material as THREE.Material)?.dispose();
-          }
-        });
-        this.activeVfx.splice(i, 1);
+        fx.active = false;
+        fx.group.visible = false;
       }
     }
 
@@ -2376,7 +2589,21 @@ export class HorrorScene {
       entry.group.position.y += (targetY - entry.group.position.y) * lerpAlpha;
       entry.group.position.z += (entry.targetZ - entry.group.position.z) * lerpAlpha;
 
-      let yawDiff = entry.targetYaw - entry.group.rotation.y;
+      const remoteTyping =
+        Boolean(p.actionLabel) &&
+        (p.actionLabel!.startsWith('Cleansing') ||
+          p.actionLabel!.startsWith('Opening Door') ||
+          p.actionLabel!.startsWith('Closing Door') ||
+          p.actionLabel!.startsWith('Unlocking'));
+
+      let desiredYaw = entry.targetYaw;
+      if (remoteTyping) {
+        const padPos = this.findNearestNumpadTarget(entry.group.position.x, entry.group.position.z, p.actionLabel);
+        if (padPos) {
+          desiredYaw = Math.atan2(-(padPos.x - entry.group.position.x), -(padPos.z - entry.group.position.z));
+        }
+      }
+      let yawDiff = desiredYaw - entry.group.rotation.y;
       while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
       while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
       entry.group.rotation.y += yawDiff * Math.min(1, 1 - Math.exp(-12 * dt));
@@ -2394,7 +2621,8 @@ export class HorrorScene {
           isDazed: p.dazedTimer > 0,
           isDowned: p.status === 'downed',
           isChaired: p.status === 'chaired',
-          isChanneling: Boolean(p.actionLabel) && entry.smoothSpeed < 0.35,
+          isChanneling: Boolean(p.actionLabel) && !remoteTyping && entry.smoothSpeed < 0.35,
+          isTypingNumpad: remoteTyping && entry.smoothSpeed < 0.45,
           isCastingSkill: this.skillCastTimers.has(p.id),
           flashlightOn: p.flashlightOn,
           speedBoosted: p.speedBoostTimer > 0,
@@ -2728,17 +2956,20 @@ export class HorrorScene {
       this.flashlightOn && this.battery < 18 && Math.sin(nowMs * 0.045) > 0.72 ? 0.35 : 1;
     this.flashlight.intensity = this.flashlightOn ? 9.5 * lowFlicker : 0;
 
-    // Movement input + Stamina system
+    // Movement input + Stamina system (frozen during 5-second pre-match countdown, camera look still free!)
+    const inStartCountdown = (this.roomState.startCountdown ?? 0) > 0;
     let moveForward = 0;
     let moveRight = 0;
-    if (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')) moveForward += 1;
-    if (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown')) moveForward -= 1;
-    if (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight')) moveRight += 1;
-    if (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft')) moveRight -= 1;
+    if (!inStartCountdown) {
+      if (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')) moveForward += 1;
+      if (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown')) moveForward -= 1;
+      if (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight')) moveRight += 1;
+      if (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft')) moveRight -= 1;
 
-    if (Math.abs(this.mobileMove.x) > 0.05 || Math.abs(this.mobileMove.y) > 0.05) {
-      moveRight += this.mobileMove.x;
-      moveForward -= this.mobileMove.y;
+      if (Math.abs(this.mobileMove.x) > 0.05 || Math.abs(this.mobileMove.y) > 0.05) {
+        moveRight += this.mobileMove.x;
+        moveForward -= this.mobileMove.y;
+      }
     }
 
     const len = Math.hypot(moveForward, moveRight);
@@ -2782,7 +3013,7 @@ export class HorrorScene {
     // Slower, tenser 5-minute horror pacing (Walk 2.85, Sprint 4.25, Crouch 1.65, Crawl 0.95)
     const roleMult = SURVIVOR_ROLES[local.role]?.sprintSpeedMult ?? 1.0;
     const hitBoost = local.hitBoostTimer > 0 ? 1.3 : 1.0;
-    const speedBoost = local.speedBoostTimer > 0 ? 1.32 : 1.0;
+    const speedBoost = local.speedBoostTimer > 0 ? 1.34 : 1.0;
     const baseSpeed = isDowned ? 0.95 : isCrouching ? 1.65 : isRunning ? 4.25 * roleMult : 2.85;
     const speed = baseSpeed * hitBoost * speedBoost * supportAura * terrainMult;
 
@@ -2844,6 +3075,25 @@ export class HorrorScene {
 
     // ---- SMOOTH MULTI-JOINT 3RD-PERSON SURVIVOR ANIMATION & DAMPED CAMERA ----
     const curSpeed = Math.hypot(this.velX, this.velZ);
+    const localTypingNumpad =
+      !isDowned &&
+      Boolean(local.actionLabel) &&
+      (local.actionLabel!.startsWith('Cleansing') ||
+        local.actionLabel!.startsWith('Opening Door') ||
+        local.actionLabel!.startsWith('Closing Door') ||
+        local.actionLabel!.startsWith('Unlocking'));
+
+    if (localTypingNumpad && curSpeed < 0.45) {
+      const padPos = this.findNearestNumpadTarget(this.pos.x, this.pos.z, local.actionLabel);
+      if (padPos) {
+        const desired = Math.atan2(-(padPos.x - this.pos.x), -(padPos.z - this.pos.z));
+        let dYaw = desired - this.characterYaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        this.characterYaw += dYaw * Math.min(1, dt * 14);
+      }
+    }
+
     if (this.localPlayerMesh) {
       this.localPlayerMesh.visible = true;
       this.localPlayerMesh.position.set(this.pos.x, 0, this.pos.z);
@@ -2858,7 +3108,8 @@ export class HorrorScene {
           isDazed: local.dazedTimer > 0,
           isDowned,
           isChaired: false,
-          isChanneling: Boolean(local.actionLabel) && curSpeed < 0.25,
+          isChanneling: Boolean(local.actionLabel) && !localTypingNumpad && curSpeed < 0.25,
+          isTypingNumpad: localTypingNumpad && curSpeed < 0.45,
           isCastingSkill: this.skillCastTimers.has(local.id),
           turnBank: this.characterTurnBank,
           flashlightOn: this.flashlightOn && !isDowned,
@@ -2948,6 +3199,39 @@ export class HorrorScene {
     );
     this.flashlightTarget.updateMatrixWorld();
 
+    // Flashlight Face-Blind Counterplay: shining beam into Entity's face for 1.8s blinds & stuns it!
+    if (this.blindCooldown > 0) this.blindCooldown = Math.max(0, this.blindCooldown - dt);
+    const cr = this.roomState.creature;
+    if (
+      this.flashlightOn &&
+      !isDowned &&
+      this.blindCooldown <= 0 &&
+      cr.stunTimer <= 0 &&
+      cr.behavior !== 'retreat' &&
+      cr.mimicMode === 'none'
+    ) {
+      const toEx = cr.x - this.pos.x;
+      const toEz = cr.z - this.pos.z;
+      const distE = Math.hypot(toEx, toEz);
+      if (distE >= 2.2 && distE <= 8.8) {
+        const dot = (toEx / distE) * dirX + (toEz / distE) * dirZ;
+        if (dot > 0.92 && hasLineOfSight(this.map, this.pos.x, this.pos.z, cr.x, cr.z, this.roomState.doors)) {
+          this.blindCharge += dt;
+          if (this.blindCharge >= 1.8) {
+            this.blindCharge = 0;
+            this.blindCooldown = 5.5;
+            this.callbacks.onFlashlightBlind?.();
+          }
+        } else {
+          this.blindCharge = Math.max(0, this.blindCharge - dt * 1.4);
+        }
+      } else {
+        this.blindCharge = Math.max(0, this.blindCharge - dt * 1.4);
+      }
+    } else {
+      this.blindCharge = 0;
+    }
+
     soundEngine.updateListener(this.pos.x, this.currentEyeHeight, this.pos.z, this.yaw);
 
     // Emit vitals & terrain surface to HUD at ~10Hz
@@ -2983,6 +3267,7 @@ export class HorrorScene {
         isRunning,
         isCrouching,
         flashlightOn: this.flashlightOn,
+        isHoldingInteract: this.holdingInteract || this.mobileHoldingInteract,
       });
     }
 
@@ -2990,24 +3275,70 @@ export class HorrorScene {
     this.callbacks.onPromptChange(this.computePrompt(local));
   }
 
+  private findNearestNumpadTarget(
+    px: number,
+    pz: number,
+    actionLabel: string | null
+  ): { x: number; z: number } | null {
+    if (!this.roomState || !actionLabel) return null;
+    if (actionLabel.startsWith('Cleansing')) {
+      let best: { x: number; z: number } | null = null;
+      let bestD = 4.5;
+      for (const sh of this.roomState.shrines) {
+        const d = Math.hypot(sh.x - px, sh.z - pz);
+        if (d < bestD) {
+          bestD = d;
+          best = { x: sh.x, z: sh.z };
+        }
+      }
+      return best;
+    }
+    if (actionLabel.startsWith('Opening Door') || actionLabel.startsWith('Closing Door')) {
+      let best: { x: number; z: number } | null = null;
+      let bestD = 4.0;
+      for (const door of this.roomState.doors) {
+        const dc = gridToWorld(door.gx, door.gz);
+        const d = Math.hypot(dc.x - px, dc.z - pz);
+        if (d < bestD) {
+          bestD = d;
+          best = dc;
+        }
+      }
+      return best;
+    }
+    if (actionLabel.startsWith('Unlocking')) {
+      let best: { x: number; z: number } | null = null;
+      let bestD = 5.0;
+      for (const g of this.roomState.exitGates) {
+        const d = Math.hypot(g.x - px, g.z - pz);
+        if (d < bestD) {
+          bestD = d;
+          best = { x: g.x, z: g.z };
+        }
+      }
+      return best;
+    }
+    return null;
+  }
+
   private computePrompt(local: PlayerState): string | null {
     if (!this.map || !this.roomState || local.status !== 'alive') return null;
 
-    // 1. Rescue Chaired Teammate
+    // 1. Rescue Chaired Teammate (Hold)
     for (const ch of this.roomState.chairs) {
       if (ch.occupantId && Math.hypot(ch.x - this.pos.x, ch.z - this.pos.z) < 2.8) {
-        return '[E] Rescue Teammate from Blood Chair!';
+        return '[HOLD E] Rescue Teammate from Blood Chair!';
       }
     }
 
-    // 2. Revive Knocked-Down (0 Heart) Teammate!
+    // 2. Revive Knocked-Down (0 Heart) Teammate! (Hold)
     for (const p of this.roomState.players) {
       if (
         p.id !== local.id &&
         p.status === 'downed' &&
         Math.hypot(p.x - this.pos.x, p.z - this.pos.z) < 2.7
       ) {
-        return `[E] Revive ${p.name} (Knocked Down!)`;
+        return `[HOLD E] Revive ${p.name} (Knocked Down!)`;
       }
     }
 
@@ -3018,30 +3349,42 @@ export class HorrorScene {
       }
     }
 
-    // 4. Cleanse Cursed Shrine
+    // 4. Cleanse Cursed Shrine (Hold)
     for (const sh of this.roomState.shrines) {
       if (!sh.completed && Math.hypot(sh.x - this.pos.x, sh.z - this.pos.z) < 2.9) {
-        return `[E] Cleanse Cursed Shrine (${Math.round(sh.progress)}%) — or Speak Scripture!`;
+        return `[HOLD E] Cleanse Cursed Shrine (${Math.round(sh.progress)}%) — or Speak Scripture!`;
       }
     }
 
-    // 5. Dual Exit Gates
+    // 5. Dual Exit Gates (Hold to unlock)
     for (const gate of this.roomState.exitGates) {
       if (Math.hypot(gate.x - this.pos.x, gate.z - this.pos.z) < 3.1) {
         if (gate.isOpen) return `[E] ESCAPE THROUGH ${gate.label.toUpperCase()}!`;
         if (this.roomState.gatesPowered) {
-          return `[E] Unlock ${gate.label} (${Math.round(gate.unlockProgress)}%)`;
+          return `[HOLD E] Unlock ${gate.label} (${Math.round(gate.unlockProgress)}%)`;
         }
         const rem = Math.max(0, this.roomState.shrinesRequired - this.roomState.shrinesCompleted);
         return `${gate.label} Locked — Cleanse ${rem} more Shrine(s)`;
       }
     }
 
-    // 6. Doors
+    // 5b. Secret Escape Hatch
+    if (this.roomState.hatch?.isOpen && Math.hypot(this.roomState.hatch.x - this.pos.x, this.roomState.hatch.z - this.pos.z) < 2.8) {
+      return '[E] ESCAPE THROUGH SECRET HATCH!';
+    }
+
+    // 5c. Mystery Horror Chests (Hold)
+    for (const ch of this.roomState.chests ?? []) {
+      if (!ch.opened && Math.hypot(ch.x - this.pos.x, ch.z - this.pos.z) < 2.8) {
+        return '[HOLD E] Open Mystery Chest';
+      }
+    }
+
+    // 6. Doors (Hold to open / close)
     for (const door of this.roomState.doors) {
       const dc = gridToWorld(door.gx, door.gz);
       if (Math.hypot(dc.x - this.pos.x, dc.z - this.pos.z) < 2.6) {
-        return door.isOpen ? '[E] Close Door' : '[E] Open Door';
+        return door.isOpen ? '[HOLD E] Close Door' : '[HOLD E] Open Door';
       }
     }
 
@@ -3064,6 +3407,7 @@ export class HorrorScene {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('mousemove', this.handleMouseMove);
     this.exitPointerLock();

@@ -111,32 +111,43 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true, configured: true, code, isHost: true });
     }
 
-    // 3. Find a Match
+    // 3. Find a Match (Real players only — atomically joins fullest open public lobby or creates one)
     if (action === 'find_match') {
       const playerName = String(body.playerName || 'Survivor').trim().slice(0, 20) || 'Survivor';
       await sql`DELETE FROM game_rooms WHERE updated_at < NOW() - INTERVAL '3 minutes'`;
-      const openRooms = (await sql`
-        SELECT code, state_json, event_seq, signal_seq
-        FROM game_rooms
-        WHERE is_public = TRUE
-          AND phase = 'lobby'
-          AND human_count < 4
-          AND host_token <> ${playerToken}
-          AND updated_at > NOW() - INTERVAL '20 seconds'
-        ORDER BY updated_at DESC
-        LIMIT 1
+      // Remove any stale abandoned lobby previously hosted by this same player
+      if (playerToken) {
+        await sql`DELETE FROM game_rooms WHERE host_token = ${playerToken} AND phase = 'lobby'`;
+      }
+
+      const joinAction = JSON.stringify([
+        { type: 'join', playerToken, playerName, ts: Date.now() },
+      ]);
+
+      // Atomically pick the fullest open public lobby (< 4 humans) and reserve a slot!
+      const matched = (await sql`
+        WITH candidate AS (
+          SELECT code
+          FROM game_rooms
+          WHERE is_public = TRUE
+            AND phase = 'lobby'
+            AND human_count < 4
+            AND host_token <> ${playerToken}
+            AND updated_at > NOW() - INTERVAL '25 seconds'
+          ORDER BY human_count DESC, updated_at DESC
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        )
+        UPDATE game_rooms r
+        SET human_count = LEAST(4, r.human_count + 1),
+            guest_actions = r.guest_actions || ${joinAction}::jsonb
+        FROM candidate c
+        WHERE r.code = c.code
+        RETURNING r.code, r.state_json, r.event_seq, r.signal_seq
       `) as any[];
 
-      if (openRooms.length > 0) {
-        const room = openRooms[0];
-        const joinAction = JSON.stringify([
-          { type: 'join', playerToken, playerName, ts: Date.now() },
-        ]);
-        await sql`
-          UPDATE game_rooms
-          SET guest_actions = guest_actions || ${joinAction}::jsonb
-          WHERE code = ${room.code}
-        `;
+      if (matched.length > 0) {
+        const room = matched[0];
         return res.status(200).json({
           ok: true,
           configured: true,
@@ -148,7 +159,12 @@ export default async function handler(req: any, res: any) {
         });
       }
 
-      const code = makeRoomCode();
+      let code = makeRoomCode();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const existing = (await sql`SELECT code FROM game_rooms WHERE code = ${code}`) as any[];
+        if (existing.length === 0) break;
+        code = makeRoomCode();
+      }
       await sql`
         INSERT INTO game_rooms (code, host_token, is_public, phase, human_count, state_json, events_json, event_seq, guest_actions, host_signals, signal_seq, updated_at)
         VALUES (${code}, ${playerToken}, TRUE, 'lobby', 1, NULL, '[]'::jsonb, 0, '[]'::jsonb, '[]'::jsonb, 0, NOW())

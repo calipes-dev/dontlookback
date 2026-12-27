@@ -20,6 +20,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const isHost = local?.isHost ?? false;
 
   const outcome = room.outcome;
+  const totalSurvivors = Math.max(1, room.players.length);
   const escapedCount = room.players.filter((p) => p.status === 'escaped').length;
   const eliminatedCount = room.players.filter((p) => p.status !== 'escaped').length;
 
@@ -33,10 +34,10 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const subtitle = room.endedByTimeout
     ? 'Time ran out — you all got killed in the dark.'
     : outcome === 'survivor_victory'
-    ? `${escapedCount} of 4 survivors cleansed the shrines and escaped alive.`
+    ? `${escapedCount} of ${totalSurvivors} survivors cleansed the shrines and escaped alive.`
     : outcome === 'draw'
     ? `${escapedCount} escaped, ${eliminatedCount} claimed by the Entity.`
-    : `${eliminatedCount} of 4 survivors were claimed in the dark.`;
+    : `${eliminatedCount} of ${totalSurvivors} survivors were claimed in the dark.`;
 
   const sorted = [...room.players].sort((a, b) => b.score - a.score);
 
@@ -86,7 +87,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           <div className="p-3 rounded-xl bg-zinc-900/80 border border-zinc-800">
             <div className="text-[10px] uppercase tracking-wider text-zinc-400">Escaped</div>
             <div className="font-mono-hud text-xl font-bold text-emerald-400 mt-0.5">
-              {escapedCount}/4
+              {escapedCount}/{totalSurvivors}
             </div>
           </div>
           <div className="p-3 rounded-xl bg-zinc-900/80 border border-zinc-800">
@@ -99,7 +100,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
         {/* Squad Summary */}
         <div className="text-left mb-4 sm:mb-6">
-          <div className="text-xs uppercase tracking-wider text-zinc-400 mb-1.5">4-Survivor Squad</div>
+          <div className="text-xs uppercase tracking-wider text-zinc-400 mb-1.5">
+            {totalSurvivors}-Survivor Squad
+          </div>
           <div className="space-y-1.5 max-h-32 sm:max-h-44 overflow-y-auto">
             {sorted.map((p) => {
               const roleDef = SURVIVOR_ROLES[p.role];

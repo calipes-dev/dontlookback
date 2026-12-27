@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { SurvivorRole } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
-import { createSurvivorFaceTexture } from './ProceduralTextures';
+import { createCoatFabricTexture, createSurvivorFaceTexture } from './ProceduralTextures';
 
 const gltfLoader = new GLTFLoader();
 
@@ -20,7 +20,8 @@ export interface SurvivorAnimParams {
   isDazed?: boolean; // bonked -> spinning golden crown of stars above head!
   isDowned: boolean; // status === 'downed' (knockdown crawl)
   isChaired: boolean; // status === 'chaired'
-  isChanneling: boolean; // cleansing shrine / reviving / unlocking gate
+  isChanneling: boolean; // reviving / rescuing / opening chest
+  isTypingNumpad?: boolean; // pressing numpad keys on a Shrine, Door, or Exit Gate!
   isCastingSkill?: boolean; // energetic prayer/cast pose on [Q]
   turnBank?: number; // -1..1 lean into turns while running
   flashlightOn: boolean;
@@ -74,16 +75,18 @@ export function tryAttachGLBModel(
 
 /** Smooth LatheGeometry flared jacket/coat torso (zero blocky boxes!) */
 function createSculptedCoatGeometry(): THREE.LatheGeometry {
+  // Tailored gothic/Victorian survivor coat silhouette: flared coat hem -> cinched waist -> broad chest -> collar
   const pts = [
-    new THREE.Vector2(0.01, 0.0),
-    new THREE.Vector2(0.22, 0.02),
-    new THREE.Vector2(0.18, 0.16),
-    new THREE.Vector2(0.17, 0.3),
-    new THREE.Vector2(0.21, 0.48),
-    new THREE.Vector2(0.185, 0.56),
-    new THREE.Vector2(0.08, 0.58),
+    new THREE.Vector2(0.01, -0.18),
+    new THREE.Vector2(0.255, -0.17),
+    new THREE.Vector2(0.23, -0.02),
+    new THREE.Vector2(0.168, 0.16),
+    new THREE.Vector2(0.165, 0.28),
+    new THREE.Vector2(0.215, 0.48),
+    new THREE.Vector2(0.188, 0.56),
+    new THREE.Vector2(0.085, 0.59),
   ];
-  return new THREE.LatheGeometry(pts, 18);
+  return new THREE.LatheGeometry(pts, 20);
 }
 
 interface RolePalette {
@@ -152,29 +155,42 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
   const pal = ROLE_PALETTES[role];
   const isGirl = pal.variant === 'girl';
 
-  const coatMat = new THREE.MeshStandardMaterial({ color: pal.coat, roughness: 0.78 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: pal.accent, roughness: 0.65 });
+  const coatMat = new THREE.MeshStandardMaterial({
+    map: createCoatFabricTexture(pal.coat, pal.accent),
+    roughness: 0.78,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({ color: pal.accent, roughness: 0.62 });
   // Non-emissive role trim material (no glowing lights on the character — only the handheld flashlight shines!)
   const glowAccentMat = new THREE.MeshStandardMaterial({
     color: pal.accent,
-    roughness: 0.55,
+    roughness: 0.48,
+    metalness: 0.18,
   });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: pal.shirt, roughness: 0.86 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: pal.shirt, roughness: 0.84 });
   const pantsMat = new THREE.MeshStandardMaterial({ color: pal.pants, roughness: 0.85 });
-  const packMat = new THREE.MeshStandardMaterial({ color: pal.pack, roughness: 0.84 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x202126, roughness: 0.85 });
+  const packMat = new THREE.MeshStandardMaterial({ color: pal.pack, roughness: 0.8 });
+  const leatherMat = new THREE.MeshStandardMaterial({ color: 0x261a14, roughness: 0.65, metalness: 0.12 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x1d191a, roughness: 0.72, metalness: 0.15 });
   const soleMat = new THREE.MeshStandardMaterial({ color: 0xd9d4ca, roughness: 0.82 });
+  const skinColor =
+    role === 'healer'
+      ? 0xe8c5ac
+      : role === 'decoder'
+      ? 0xdcb89d
+      : role === 'rescuer'
+      ? 0xcda07e
+      : 0xe3be9f;
   const skinMat = new THREE.MeshStandardMaterial({
-    color: isGirl ? 0xdcb08e : 0xd1a27e,
-    roughness: 0.68,
-  });
-  const faceMat = new THREE.MeshStandardMaterial({
-    map: createSurvivorFaceTexture(pal.variant),
+    color: skinColor,
     roughness: 0.62,
   });
-  const hairMat = new THREE.MeshStandardMaterial({ color: pal.hair, roughness: 0.82 });
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: createSurvivorFaceTexture(role),
+    roughness: 0.58,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({ color: pal.hair, roughness: 0.76 });
   const metalMat = new THREE.MeshStandardMaterial({ color: 0x2a2d33, metalness: 0.78, roughness: 0.28 });
-  const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a345, metalness: 0.85, roughness: 0.25 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xd9ab4e, metalness: 0.86, roughness: 0.24 });
 
   // Ground FX rings (outside bodyPivot so they stay flat on floor)
   const downedRing = new THREE.Mesh(
@@ -226,12 +242,36 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
   torso.castShadow = true;
   torsoGroup.add(torso);
 
-  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.28, 6, 10), shirtMat);
-  chest.position.set(0, 0.3, -0.09);
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.044, 8, 16), accentMat);
+  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.088, 0.28, 6, 10), shirtMat);
+  chest.position.set(0, 0.32, -0.095);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.042, 8, 16), accentMat);
   collar.rotation.x = Math.PI / 2 + 0.12;
   collar.position.set(0, 0.57, 0.01);
-  torsoGroup.add(chest, collar);
+
+  // Tailored double-breasted lapels, brass coat buttons & cinched leather waist belt with buckle
+  const lapelL = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.22, 0.03), coatMat);
+  lapelL.position.set(-0.075, 0.42, -0.145);
+  lapelL.rotation.set(0.08, 0.18, -0.22);
+  const lapelR = lapelL.clone();
+  lapelR.position.x = 0.075;
+  lapelR.rotation.set(0.08, -0.18, 0.22);
+
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.168, 0.024, 8, 20), leatherMat);
+  belt.rotation.x = Math.PI / 2;
+  belt.scale.set(1.06, 0.78, 1);
+  belt.position.set(0, 0.14, 0);
+  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.044, 0.025), brassMat);
+  buckle.position.set(0, 0.14, -0.14);
+
+  [0.24, 0.34, 0.44].forEach((by) => {
+    const btnL = new THREE.Mesh(new THREE.SphereGeometry(0.013, 6, 6), brassMat);
+    btnL.position.set(-0.042, by, -0.155);
+    const btnR = btnL.clone();
+    btnR.position.x = 0.042;
+    torsoGroup.add(btnL, btnR);
+  });
+
+  torsoGroup.add(chest, collar, lapelL, lapelR, belt, buckle);
 
   // Rounded pelvis/hips
   const hips = new THREE.Mesh(new THREE.SphereGeometry(0.175, 14, 10), pantsMat);
@@ -310,70 +350,138 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
     torsoGroup.add(cape, bell);
   }
 
-  // Head Group (with role headgear: Nurse Cap, Scholar Spectacles, Exorcist Collar, Herald Winged Band)
+  // Head Group (sculpted face with 3D ears/nose/jawline, layered role hair & distinctive headgear!)
   const headGroup = new THREE.Group();
   headGroup.name = 'headGroup';
   headGroup.position.set(0, 0.62, 0);
   torsoGroup.add(headGroup);
 
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.068, 0.12, 10), skinMat);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.066, 0.13, 12), skinMat);
   neck.position.y = 0.02;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.185, 20, 16), faceMat);
-  head.scale.set(0.94, 1.06, 0.96);
-  head.position.y = 0.18;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.185, 24, 20), faceMat);
+  head.scale.set(0.92, 1.07, 0.96);
+  head.position.y = 0.19;
   head.rotation.y = Math.PI / 2;
-  headGroup.add(neck, head);
 
-  const hairCrown = new THREE.Mesh(new THREE.SphereGeometry(0.194, 16, 12), hairMat);
-  hairCrown.scale.set(0.98, 0.96, 1.04);
-  hairCrown.position.set(0, 0.23, 0.03);
-  headGroup.add(hairCrown);
+  // Sculpted 3D nose bridge & tip + left/right ears (catches lighting realistically!)
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.054, 7), skinMat);
+  nose.rotation.x = -Math.PI * 0.46;
+  nose.position.set(0, 0.172, -0.176);
 
-  [-0.09, -0.02, 0.06, 0.12].forEach((bx, idx) => {
-    const bang = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.14, 6), hairMat);
-    bang.position.set(bx, 0.26 - (idx % 2) * 0.02, -0.155);
-    bang.rotation.set(0.35, 0, Math.PI + (bx > 0 ? -0.25 : 0.25));
+  const earGeo = new THREE.SphereGeometry(0.032, 8, 8);
+  const earL = new THREE.Mesh(earGeo, skinMat);
+  earL.scale.set(0.55, 1.15, 0.85);
+  earL.position.set(-0.168, 0.185, 0.01);
+  const earR = earL.clone();
+  earR.position.x = 0.168;
+
+  headGroup.add(neck, head, nose, earL, earR);
+
+  // Layered Sculpted Hair Crown + Side Locks Framing Face + Role-Distinct Hairstyles
+  const hairCrown = new THREE.Mesh(new THREE.SphereGeometry(0.196, 18, 14), hairMat);
+  hairCrown.scale.set(0.98, 0.94, 1.05);
+  hairCrown.position.set(0, 0.245, 0.035);
+  const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.184, 14, 10), hairMat);
+  hairBack.scale.set(0.95, 1.08, 0.82);
+  hairBack.position.set(0, 0.155, 0.075);
+  headGroup.add(hairCrown, hairBack);
+
+  // Sweeping side-parted bangs that frame the forehead WITHOUT covering the expressive eyes!
+  [
+    { x: -0.115, y: 0.305, z: -0.125, rz: 0.48, len: 0.13 },
+    { x: -0.055, y: 0.325, z: -0.15, rz: 0.26, len: 0.115 },
+    { x: 0.015, y: 0.33, z: -0.155, rz: -0.18, len: 0.105 },
+    { x: 0.075, y: 0.32, z: -0.145, rz: -0.35, len: 0.12 },
+    { x: 0.125, y: 0.295, z: -0.115, rz: -0.52, len: 0.135 },
+  ].forEach((b) => {
+    const bang = new THREE.Mesh(new THREE.ConeGeometry(0.044, b.len, 7), hairMat);
+    bang.position.set(b.x, b.y, b.z);
+    bang.rotation.set(0.32, 0, Math.PI + b.rz);
     headGroup.add(bang);
   });
 
-  if (isGirl) {
-    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), hairMat);
-    bun.position.set(0, 0.16, 0.2);
-    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.28, 8), hairMat);
-    tail.position.set(0, 0.03, 0.24);
-    tail.rotation.set(-0.35, 0, Math.PI);
-    headGroup.add(bun, tail);
+  // Side cheek locks
+  const lockLen = isGirl ? 0.24 : 0.13;
+  [-1, 1].forEach((side) => {
+    const lock = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, lockLen, 5, 8), hairMat);
+    lock.position.set(side * 0.158, isGirl ? 0.13 : 0.19, -0.045);
+    lock.rotation.z = side * 0.12;
+    headGroup.add(lock);
+  });
+
+  if (role === 'healer') {
+    // Neat nurse bun with emerald hair ribbon
+    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), hairMat);
+    bun.position.set(0, 0.16, 0.21);
+    const ribbon = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.014, 6, 14), accentMat);
+    ribbon.position.set(0, 0.16, 0.195);
+    headGroup.add(bun, ribbon);
+  } else if (role === 'support') {
+    // Flowing twin-wave ponytail with amber tie
+    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), hairMat);
+    bun.position.set(0, 0.18, 0.205);
+    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.34, 8), hairMat);
+    tail.position.set(0, 0.02, 0.255);
+    tail.rotation.set(-0.34, 0, Math.PI);
+    const hairTie = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.015, 6, 14), brassMat);
+    hairTie.position.set(0, 0.165, 0.21);
+    headGroup.add(bun, tail, hairTie);
   }
 
   // Role-distinct Headgear
   if (role === 'healer') {
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.1, 0.06), coatMat);
-    cap.position.set(0, 0.4, -0.04);
+    // Classic pleated Victorian Nurse Cap with crisp emerald cross
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.11, 0.055), new THREE.MeshStandardMaterial({ color: 0xf4f7f5, roughness: 0.7 }));
+    cap.position.set(0, 0.415, -0.035);
     cap.rotation.x = -0.18;
-    const capCrossV = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.065, 0.018), glowAccentMat);
-    capCrossV.position.set(0, 0.4, -0.072);
-    const capCrossH = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.024, 0.018), glowAccentMat);
-    capCrossH.position.set(0, 0.4, -0.072);
-    headGroup.add(cap, capCrossV, capCrossH);
+    const capTrim = new THREE.Mesh(new THREE.BoxGeometry(0.268, 0.022, 0.062), accentMat);
+    capTrim.position.set(0, 0.368, -0.042);
+    capTrim.rotation.x = -0.18;
+    const capCrossV = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.066, 0.018), glowAccentMat);
+    capCrossV.position.set(0, 0.42, -0.066);
+    const capCrossH = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.024, 0.018), glowAccentMat);
+    capCrossH.position.set(0, 0.42, -0.066);
+    headGroup.add(cap, capTrim, capCrossV, capCrossH);
   } else if (role === 'decoder') {
-    // Brass round scholar spectacles
-    const rimL = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.007, 6, 14), brassMat);
-    rimL.position.set(-0.058, 0.19, -0.18);
+    // Brass round scholar spectacles with translucent blue-tinted lenses!
+    const lensGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.32,
+      roughness: 0.12,
+      metalness: 0.4,
+    });
+    const rimL = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.0065, 6, 16), brassMat);
+    rimL.position.set(-0.058, 0.195, -0.182);
+    const glassL = new THREE.Mesh(new THREE.CircleGeometry(0.035, 14), lensGlassMat);
+    glassL.position.set(-0.058, 0.195, -0.182);
+    glassL.rotation.y = Math.PI;
     const rimR = rimL.clone();
     rimR.position.x = 0.058;
+    const glassR = glassL.clone();
+    glassR.position.x = 0.058;
     const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.008, 0.008), brassMat);
-    bridge.position.set(0, 0.19, -0.18);
-    headGroup.add(rimL, rimR, bridge);
+    bridge.position.set(0, 0.195, -0.182);
+    headGroup.add(rimL, glassL, rimR, glassR, bridge);
+  } else if (role === 'rescuer') {
+    // High stitched crimson-lined Exorcist collar framing the neck
+    const highCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.12, 0.11, 14, 1, true, -Math.PI * 0.72, Math.PI * 1.44),
+      new THREE.MeshStandardMaterial({ color: 0x261d20, roughness: 0.8, side: THREE.DoubleSide })
+    );
+    highCollar.rotation.y = Math.PI;
+    highCollar.position.set(0, 0.035, 0.02);
+    headGroup.add(highCollar);
   } else if (role === 'support') {
-    // Golden winged herald headband
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.186, 0.016, 6, 18), glowAccentMat);
+    // Ornate golden winged herald headband with gem crest
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.188, 0.015, 6, 18), brassMat);
     band.rotation.x = Math.PI / 2 - 0.15;
-    band.position.set(0, 0.28, 0);
-    const wingL = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.16, 5), glowAccentMat);
-    wingL.position.set(-0.2, 0.31, 0.02);
+    band.position.set(0, 0.295, 0);
+    const wingL = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.17, 5), brassMat);
+    wingL.position.set(-0.205, 0.325, 0.02);
     wingL.rotation.z = 0.65;
     const wingR = wingL.clone();
-    wingR.position.x = 0.2;
+    wingR.position.x = 0.205;
     wingR.rotation.z = -0.65;
     headGroup.add(band, wingL, wingR);
   }
@@ -420,9 +528,12 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
   forearmL.position.y = -0.24;
   const lowerArmL = new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.18, 6, 10), coatMat);
   lowerArmL.position.y = -0.11;
-  const handL = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), skinMat);
-  handL.position.y = -0.24;
-  forearmL.add(lowerArmL, handL);
+  const cuffL = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.044, 0.045, 10), accentMat);
+  cuffL.position.y = -0.195;
+  const handL = new THREE.Mesh(new THREE.SphereGeometry(0.043, 10, 8), skinMat);
+  handL.scale.set(0.88, 1.15, 0.72);
+  handL.position.y = -0.245;
+  forearmL.add(lowerArmL, cuffL, handL);
   armL.add(shoulderL, upperArmL, forearmL);
   torsoGroup.add(armL);
 
@@ -437,8 +548,11 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
   forearmR.position.y = -0.24;
   const lowerArmR = new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.18, 6, 10), coatMat);
   lowerArmR.position.y = -0.11;
-  const handR = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), skinMat);
-  handR.position.y = -0.24;
+  const cuffR = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.044, 0.045, 10), accentMat);
+  cuffR.position.y = -0.195;
+  const handR = new THREE.Mesh(new THREE.SphereGeometry(0.043, 10, 8), skinMat);
+  handR.scale.set(0.88, 1.15, 0.72);
+  handR.position.y = -0.245;
 
   // Metallic handheld flashlight + Volumetric Light Beam Cone (100% coaxially aligned straight forward!)
   const torchGroup = new THREE.Group();
@@ -472,11 +586,11 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
   beam.position.set(0, -0.21, 0);
 
   torchGroup.add(torch, lens, beam);
-  forearmR.add(lowerArmR, handR, torchGroup);
+  forearmR.add(lowerArmR, cuffR, handR, torchGroup);
   armR.add(shoulderR, upperArmR, forearmR);
   torsoGroup.add(armR);
 
-  // ---- MULTI-JOINT LEGS (Hip Thigh + Knee Shin) ----
+  // ---- MULTI-JOINT LEGS (Hip Thigh + Knee Shin + Detailed Lace-Up Boots) ----
   const buildLeg = (side: -1 | 1) => {
     const leg = new THREE.Group();
     leg.name = side === -1 ? 'legL' : 'legR';
@@ -490,15 +604,20 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
     shin.name = side === -1 ? 'shinL' : 'shinR';
     shin.position.y = -0.36;
 
-    const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.26, 6, 10), pantsMat);
-    calf.position.y = -0.16;
+    const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.18, 6, 10), pantsMat);
+    calf.position.y = -0.11;
+    const bootShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.052, 0.16, 10), shoeMat);
+    bootShaft.position.y = -0.255;
+    const bootStrap = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.008, 6, 12), brassMat);
+    bootStrap.rotation.x = Math.PI / 2;
+    bootStrap.position.y = -0.205;
     const shoe = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.11, 6, 10), shoeMat);
     shoe.rotation.x = Math.PI / 2;
-    shoe.position.set(0, -0.34, -0.045);
-    const sole = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.025, 0.21), soleMat);
-    sole.position.set(0, -0.385, -0.045);
+    shoe.position.set(0, -0.34, -0.048);
+    const sole = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.026, 0.22), soleMat);
+    sole.position.set(0, -0.385, -0.048);
 
-    shin.add(calf, shoe, sole);
+    shin.add(calf, bootShaft, bootStrap, shoe, sole);
     leg.add(thigh, shin);
     return leg;
   };
@@ -644,13 +763,19 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
   let torsoPitch = 0;
   let torsoRoll = 0;
   let armLPitch = 0;
+  let armLYaw = 0;
+  let armLRoll = 0;
   let forearmLPitch = -0.15;
   let armRPitch = 0.85; // holding flashlight forward
+  let armRYaw = 0;
+  let armRRoll = 0;
   let forearmRPitch = 0.2;
   let legLPitch = 0;
   let shinLPitch = 0;
   let legRPitch = 0;
   let shinRPitch = 0;
+  let headPitchOverride: number | null = null;
+  let headYawOverride: number | null = null;
 
   if (p.isDowned) {
     // Full horizontal prone Knockdown Crawl!
@@ -691,8 +816,38 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     shinLPitch = -0.18;
     legRPitch = -0.14;
     shinRPitch = -0.12;
+  } else if (p.isTypingNumpad) {
+    // Realistic two-hand numpad-pressing animation (for decoding Shrines, unlocking Doors & Exit Gates!)
+    // Sharp alternating key-jab pulses across the 3x4 keypad grid
+    const t = p.time;
+    const tapL = Math.pow(Math.max(0, Math.sin(t * 10.5)), 4);
+    const tapR = Math.pow(Math.max(0, Math.sin(t * 10.5 + Math.PI * 0.92)), 4);
+    const colL = Math.sin(t * 3.7) * 0.13;
+    const colR = Math.cos(t * 4.3) * 0.13;
+
+    bodyY = -0.02 + Math.sin(t * 5.2) * 0.008;
+    torsoPitch = 0.14;
+    torsoRoll = Math.sin(t * 2.6) * 0.025;
+    headPitchOverride = 0.26;
+    headYawOverride = Math.sin(t * 4.1) * 0.09;
+
+    // Both arms raised to chest/numpad height (~1.22m), angled inward toward the 3x4 keypad
+    armLPitch = 1.24 + tapL * 0.16;
+    armLYaw = -0.22 + colL;
+    armLRoll = -0.14;
+    forearmLPitch = 0.62 + tapL * 0.34;
+
+    armRPitch = 1.24 + tapR * 0.16;
+    armRYaw = 0.22 + colR;
+    armRRoll = 0.14;
+    forearmRPitch = 0.62 + tapR * 0.34;
+
+    legLPitch = 0.08;
+    shinLPitch = -0.12;
+    legRPitch = -0.06;
+    shinRPitch = -0.08;
   } else if (p.isChanneling) {
-    // Cleansing Shrine / Unlocking Gate / Reviving Teammate rhythmic two-hand motion!
+    // Rescuing / Reviving Teammate / Opening Chest rhythmic two-hand motion!
     const work = Math.sin(p.time * 6.8);
     bodyY = -0.06;
     torsoPitch = 0.22;
@@ -756,13 +911,34 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
   torso.rotation.z = damp(torso.rotation.z, torsoRoll, k, dt);
 
   if (head) {
-    head.rotation.x = damp(head.rotation.x, p.isDowned ? 0.95 : -torsoPitch * 0.45, k, dt);
-    head.rotation.y = damp(head.rotation.y, moving ? 0 : Math.sin(p.time * 1.1) * 0.12, 6, dt);
+    const targetHeadPitch =
+      headPitchOverride !== null
+        ? headPitchOverride
+        : p.isDowned
+        ? 0.95
+        : -torsoPitch * 0.45;
+    const targetHeadYaw =
+      headYawOverride !== null
+        ? headYawOverride
+        : moving
+        ? 0
+        : Math.sin(p.time * 1.1) * 0.12;
+    head.rotation.x = damp(head.rotation.x, targetHeadPitch, k, dt);
+    head.rotation.y = damp(head.rotation.y, targetHeadYaw, 8, dt);
   }
-  if (armL) armL.rotation.x = damp(armL.rotation.x, armLPitch, k, dt);
-  if (forearmL) forearmL.rotation.x = damp(forearmL.rotation.x, forearmLPitch, k, dt);
-  if (armR) armR.rotation.x = damp(armR.rotation.x, armRPitch, k, dt);
-  if (forearmR) forearmR.rotation.x = damp(forearmR.rotation.x, forearmRPitch, k, dt);
+  const armK = p.isTypingNumpad ? 22 : k;
+  if (armL) {
+    armL.rotation.x = damp(armL.rotation.x, armLPitch, armK, dt);
+    armL.rotation.y = damp(armL.rotation.y, armLYaw, armK, dt);
+    armL.rotation.z = damp(armL.rotation.z, armLRoll, armK, dt);
+  }
+  if (forearmL) forearmL.rotation.x = damp(forearmL.rotation.x, forearmLPitch, armK, dt);
+  if (armR) {
+    armR.rotation.x = damp(armR.rotation.x, armRPitch, armK, dt);
+    armR.rotation.y = damp(armR.rotation.y, armRYaw, armK, dt);
+    armR.rotation.z = damp(armR.rotation.z, armRRoll, armK, dt);
+  }
+  if (forearmR) forearmR.rotation.x = damp(forearmR.rotation.x, forearmRPitch, armK, dt);
   if (legL) legL.rotation.x = damp(legL.rotation.x, legLPitch, k, dt);
   if (shinL) shinL.rotation.x = damp(shinL.rotation.x, shinLPitch, k, dt);
   if (legR) legR.rotation.x = damp(legR.rotation.x, legRPitch, k, dt);

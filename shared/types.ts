@@ -73,6 +73,24 @@ export interface ExitGateData {
   isOpen: boolean;
 }
 
+export interface ChestData {
+  id: string;
+  x: number;
+  z: number;
+  rotation: number;
+  opened: boolean;
+  openProgress: number; // 0..100
+}
+
+export interface HatchData {
+  x: number;
+  z: number;
+  revealed: boolean;
+  isOpen: boolean;
+}
+
+export type SkillCheckOutcome = 'great' | 'good' | 'miss';
+
 export type RoomKind = 'living' | 'bedroom' | 'music' | 'office' | 'dining' | 'comfort' | 'attic';
 
 export interface TrapData {
@@ -132,6 +150,8 @@ export interface GeneratedMap {
   shrines: ShrineData[];
   pallets: PalletData[];
   chairs: ChairData[];
+  chests: ChestData[];
+  hatch: HatchData;
   traps: TrapData[];
   props: PropData[];
   lights: LightFixtureData[];
@@ -221,6 +241,13 @@ export interface GameEventPayload {
     | 'skill_used'
     | 'trap_triggered'
     | 'mimic_reveal'
+    | 'chest_opened'
+    | 'chest_trap'
+    | 'hatch_revealed'
+    | 'hatch_opened'
+    | 'skill_check_great'
+    | 'skill_check_miss'
+    | 'entity_blinded'
     | 'time_up';
   x?: number;
   z?: number;
@@ -237,8 +264,11 @@ export interface RoomStatePayload {
   outcome: MatchOutcome;
   theme: LocationTheme;
   mapSeed: number;
+  isMatchmaking?: boolean;
+  matchmakingCountdown?: number;
   roundDuration: number;
   timeRemaining: number;
+  startCountdown?: number;
   endedByTimeout?: boolean;
   readyCount?: number;
   humanTotal?: number;
@@ -253,6 +283,8 @@ export interface RoomStatePayload {
   shrines: ShrineData[];
   pallets: PalletData[];
   chairs: ChairData[];
+  chests: ChestData[];
+  hatch: HatchData;
   exitGates: ExitGateData[];
   traps: TrapData[];
 }
@@ -266,4 +298,5 @@ export interface PlayerInputPayload {
   isRunning: boolean;
   isCrouching: boolean;
   flashlightOn: boolean;
+  isHoldingInteract?: boolean;
 }

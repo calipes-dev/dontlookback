@@ -471,6 +471,107 @@ class SoundEngine {
     lfo.stop(now + dur + 0.05);
   }
 
+  /** Suspenseful 5-4-3-2-1 match start countdown tick / begin horn */
+  public playCountdownTick(isGo: boolean): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination();
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(isGo ? 0.65 : 0.25);
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = isGo ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(isGo ? 660 : 440, now);
+    if (isGo) {
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
+    }
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(isGo ? 0.26 : 0.16, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (isGo ? 0.55 : 0.2));
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + (isGo ? 0.6 : 0.22));
+  }
+
+  /** Skill check calibration SFX (great chime / good click / loud cursed miss bell) */
+  public playSkillCheck(outcome: 'great' | 'good' | 'miss'): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination();
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(0.6);
+
+    if (outcome === 'great') {
+      [783.99, 1046.5, 1318.5].forEach((f, i) => {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + i * 0.045);
+        g.gain.setValueAtTime(0.22, now + i * 0.045);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.045 + 0.35);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(now + i * 0.045);
+        osc.stop(now + i * 0.045 + 0.38);
+      });
+    } else if (outcome === 'good') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(620, now);
+      g.gain.setValueAtTime(0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.16);
+    } else {
+      // Loud harsh cursed gong/spark explosion
+      [150, 212, 311].forEach((f) => {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(f, now);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.65, now + 0.45);
+        g.gain.setValueAtTime(0.26, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(now);
+        osc.stop(now + 0.52);
+      });
+    }
+  }
+
+  /** High-pitched dazzling burn sound when flashlight blinds the Entity */
+  public playFlashlightBlind(): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination();
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(0.8);
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(920, now);
+    osc.frequency.exponentialRampToValueAtTime(1950, now + 0.35);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.75);
+  }
+
   public playFlashlight(): void {
     this.init();
     if (!this.ctx) return;

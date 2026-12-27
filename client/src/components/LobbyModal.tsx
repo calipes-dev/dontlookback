@@ -99,18 +99,22 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  // Compute AI auto-fill preview for Multiplayer Lobby
+  // Compute AI auto-fill preview ONLY for Private Rooms (Find a Match strictly waits for real players — NO AI!)
+  const isMatchmaking = Boolean(room?.isMatchmaking);
   const humansInRoom = room ? room.players.filter((p) => !p.isBot) : [];
   const takenRoles = new Set<SurvivorRole>(humansInRoom.map((p) => p.role));
   const missingRoles = ROLE_ORDER.filter((r) => !takenRoles.has(r));
   const botFillRoles: SurvivorRole[] = [];
-  if (room) {
+  const waitingSlots = Math.max(0, 4 - humansInRoom.length);
+  if (room && !isMatchmaking) {
     let idx = 0;
     while (humansInRoom.length + botFillRoles.length < 4) {
       botFillRoles.push(missingRoles.shift() ?? ROLE_ORDER[idx % ROLE_ORDER.length]);
       idx++;
     }
   }
+  const canStartMatch = !isMatchmaking || humansInRoom.length >= 2;
+  const matchmakingCountdown = room?.matchmakingCountdown ?? 0;
 
   /** Clean, minimal Free Character Cards with interactive (i) Info button */
   const renderCharacterGrid = (selected: SurvivorRole, onPick: (role: SurvivorRole) => void) => (
@@ -475,9 +479,33 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
         {room && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4 mb-4">
-              <h2 className="font-horror text-2xl font-bold tracking-wider text-zinc-100">
-                CHOOSE CHARACTER
-              </h2>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h2 className="font-horror text-2xl font-bold tracking-wider text-zinc-100">
+                  {isMatchmaking ? 'MATCHMAKING' : 'CHOOSE CHARACTER'}
+                </h2>
+                {isMatchmaking && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                      humansInRoom.length >= 4
+                        ? 'bg-emerald-950/80 border-emerald-500/80 text-emerald-300'
+                        : 'bg-amber-950/80 border-amber-600/70 text-amber-300'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        humansInRoom.length >= 4
+                          ? 'bg-emerald-400'
+                          : 'bg-amber-400 animate-ping'
+                      }`}
+                    />
+                    {matchmakingCountdown > 0
+                      ? `Starting in ${matchmakingCountdown}s`
+                      : humansInRoom.length >= 4
+                      ? 'Squad Full'
+                      : 'Waiting for Players'}
+                  </span>
+                )}
+              </div>
 
               <button
                 onClick={copyCode}
@@ -500,9 +528,24 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             <div className="mb-4">
               <div className="flex items-center justify-between text-[10px] text-zinc-400 uppercase tracking-wider mb-2">
                 <span className="flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5" /> Squad ({humansInRoom.length}/4)
+                  <Users className="w-3.5 h-3.5" />{' '}
+                  {isMatchmaking
+                    ? `Players (${humansInRoom.length}/4) • No AI`
+                    : `Squad (${humansInRoom.length}/4)`}
                 </span>
-                <span>{isHost ? 'Host' : 'Waiting for Host...'}</span>
+                <span>
+                  {isMatchmaking
+                    ? humansInRoom.length < 2
+                      ? 'Need at least 2 players'
+                      : matchmakingCountdown > 0
+                      ? `Auto-starting in ${matchmakingCountdown}s...`
+                      : isHost
+                      ? 'Ready to start (Host)'
+                      : 'Waiting for Host...'
+                    : isHost
+                    ? 'Host'
+                    : 'Waiting for Host...'}
+                </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {humansInRoom.map((p) => (
@@ -520,21 +563,33 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     />
                   </div>
                 ))}
-                {botFillRoles.map((role, idx) => (
-                  <div
-                    key={`bot_slot_${idx}`}
-                    className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-900/40 border border-dashed border-zinc-800"
-                  >
-                    <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
-                      <Bot className="w-3 h-3" /> AI
-                    </span>
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: SURVIVOR_ROLES[role].color }}
-                      title={SURVIVOR_ROLES[role].title}
-                    />
-                  </div>
-                ))}
+                {isMatchmaking
+                  ? Array.from({ length: waitingSlots }).map((_, idx) => (
+                      <div
+                        key={`wait_slot_${idx}`}
+                        className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-900/35 border border-dashed border-amber-700/45"
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-[11px] text-amber-200/75">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                          Waiting...
+                        </span>
+                      </div>
+                    ))
+                  : botFillRoles.map((role, idx) => (
+                      <div
+                        key={`bot_slot_${idx}`}
+                        className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-900/40 border border-dashed border-zinc-800"
+                      >
+                        <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
+                          <Bot className="w-3 h-3" /> AI
+                        </span>
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: SURVIVOR_ROLES[role].color }}
+                          title={SURVIVOR_ROLES[role].title}
+                        />
+                      </div>
+                    ))}
               </div>
             </div>
 
@@ -558,16 +613,26 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
               {isHost ? (
                 <button
+                  disabled={!canStartMatch}
                   onClick={() =>
                     onStartGame(selectedTheme === 'random' ? undefined : selectedTheme)
                   }
-                  className="flex items-center gap-2 px-7 py-3 rounded-xl bg-red-900 hover:bg-red-800 border border-red-500 text-white text-xs font-bold uppercase tracking-widest cursor-pointer shadow-lg transition"
+                  className="flex items-center gap-2 px-7 py-3 rounded-xl bg-red-900 hover:bg-red-800 disabled:bg-zinc-900 disabled:border-zinc-700 disabled:text-zinc-500 disabled:cursor-not-allowed border border-red-500 text-white text-xs font-bold uppercase tracking-widest cursor-pointer shadow-lg transition"
                 >
-                  <Play className="w-4 h-4 fill-current" /> Start Match
+                  <Play className="w-4 h-4 fill-current" />{' '}
+                  {!canStartMatch
+                    ? `Waiting for Players (${humansInRoom.length}/4)...`
+                    : isMatchmaking
+                    ? `Start Match (${humansInRoom.length}/4)`
+                    : 'Start Match'}
                 </button>
               ) : (
                 <span className="text-xs text-zinc-400 uppercase tracking-wider">
-                  Waiting for Host...
+                  {isMatchmaking && humansInRoom.length < 2
+                    ? `Waiting for Players (${humansInRoom.length}/4)...`
+                    : matchmakingCountdown > 0
+                    ? `Starting in ${matchmakingCountdown}s...`
+                    : 'Waiting for Host...'}
                 </span>
               )}
             </div>

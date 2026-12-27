@@ -8,6 +8,7 @@ import {
   SurvivorRole,
 } from '@shared/types';
 import { GameClient } from './net/GameClient';
+import { VoiceChatManager } from './net/VoiceChat';
 import { HorrorScene, PlayerVitals } from './game/HorrorScene';
 import { soundEngine } from './audio/SoundEngine';
 import { ScriptureVoiceEngine } from './audio/ScriptureVoiceEngine';
@@ -145,8 +146,10 @@ export const App: React.FC = () => {
   const loadingMapRef = useRef(false);
   const latestRoomRef = useRef<RoomStatePayload | null>(null);
 
-  // Scripture & Microphone state
+  // Scripture & Live Team Voice Chat state
   const voiceRef = useRef<ScriptureVoiceEngine | null>(null);
+  const voiceChatRef = useRef<VoiceChatManager | null>(null);
+  const [speakingIds, setSpeakingIds] = useState<string[]>([]);
   const [activeVerse, setActiveVerse] = useState<BibleVerse | null>(null);
   const [verseMatchedCount, setVerseMatchedCount] = useState(0);
   const [verseMismatch, setVerseMismatch] = useState(false);
@@ -208,10 +211,11 @@ export const App: React.FC = () => {
     bannerTimerRef.current = window.setTimeout(() => setBannerMessage(null), 3500);
   };
 
-  // Persist settings & apply to audio + 3D renderer
+  // Persist settings & apply to audio + voice chat + 3D renderer
   useEffect(() => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     soundEngine.updateSettings(settings);
+    voiceChatRef.current?.setAudioOutput(settings.muted, settings.masterVolume);
     sceneRef.current?.applyQuality(settings.videoQuality);
   }, [settings]);
 
@@ -225,6 +229,7 @@ export const App: React.FC = () => {
       onConnectedChange: (isConn, id) => {
         setConnected(isConn);
         setLocalId(id);
+        if (id) voiceChatRef.current?.setLocalId(id);
         if (isConn) {
           setLobbyError(null);
           const saved = readActiveSession();
@@ -256,6 +261,10 @@ export const App: React.FC = () => {
         setRoom(nextRoom);
         const myId = client.getLocalId();
         setLocalId(myId);
+        voiceChatRef.current?.setLocalId(myId);
+        voiceChatRef.current?.syncHumanPeers(
+          nextRoom.players.filter((p) => !p.isBot).map((p) => p.id)
+        );
 
         if (nextRoom.phase === 'loading' || nextRoom.phase === 'playing') {
           setShowGameOverDelayed(false);
@@ -516,18 +525,65 @@ export const App: React.FC = () => {
               window.setTimeout(() => setAmbientScareFlash(false), 240);
             }
             break;
+          case 'skill_check_great':
+            soundEngine.playSkillCheck('great');
+            break;
+          case 'skill_check_miss':
+            soundEngine.playSkillCheck('miss');
+            break;
+          case 'flashlight_blind':
+            soundEngine.playFlashlightBlind();
+            break;
           default:
             break;
         }
+        // If this player opened a Battery Surge chest, instantly recharge battery & stamina!
+        if (
+          evt.type === 'chest_opened' &&
+          evt.playerId === client.getLocalId() &&
+          evt.message?.includes('Battery Surge')
+        ) {
+          sceneRef.current?.rechargeBattery();
+          sceneRef.current?.rechargeBattery();
+        }
+      },
+      onVoiceSignal: (fromPeerId, payload) => {
+        void voiceChatRef.current?.handleSignal(fromPeerId, payload);
+      },
+      onRoomClosed: (reason) => {
+        clearActiveSession();
+        setLoadingState(null);
+        voiceRef.current?.stop();
+        voiceChatRef.current?.disableMic();
+        voiceChatRef.current?.syncHumanPeers([]);
+        activeVerseRef.current = null;
+        setActiveVerse(null);
+        setRoom(null);
+        setLobbyError(reason);
+        setShowMultiplayer(true);
+        prevPhaseRef.current = 'menu';
+        prevSeedRef.current = -1;
+        sceneRef.current?.exitPointerLock();
+        sceneRef.current?.setupMenuHallway();
+        soundEngine.setMusicMode('menu');
       },
     });
     clientRef.current = client;
+
+    voiceChatRef.current = new VoiceChatManager(
+      (toPeerId, payload) => client.sendVoiceSignal(toPeerId, payload),
+      (ids) => setSpeakingIds(ids)
+    );
+    voiceChatRef.current.setLocalId(client.getLocalId());
+    voiceChatRef.current.setAudioOutput(settings.muted, settings.masterVolume);
 
     if (mountRef.current) {
       sceneRef.current = new HorrorScene(mountRef.current, {
         onSendInput: (input) => client.sendInput(input),
         onInteract: () => client.interact(),
+        onStopInteract: () => client.stopInteract(),
         onUseSkill: () => client.useSkill(),
+        onFlashlightBlind: () => client.triggerFlashlightBlind(),
         onPromptChange: (p) => setPrompt(p),
         onFlashlightChange: (on) => setFlashlightOn(on),
         onPointerLockChange: (locked) => setIsPointerLocked(locked),
@@ -556,6 +612,7 @@ export const App: React.FC = () => {
 
     return () => {
       voiceRef.current?.stop();
+      voiceChatRef.current?.dispose();
       client.dispose();
       sceneRef.current?.dispose();
     };
@@ -628,6 +685,8 @@ export const App: React.FC = () => {
     setLoadingState(null);
     clientRef.current?.leaveRoom();
     voiceRef.current?.stop();
+    voiceChatRef.current?.disableMic();
+    voiceChatRef.current?.syncHumanPeers([]);
     activeVerseRef.current = null;
     setActiveVerse(null);
     setRoom(null);
@@ -783,14 +842,32 @@ export const App: React.FC = () => {
           micLevel={micLevel}
           timeUpJumpscare={timeUpJumpscare}
           spectateLabel={spectateLabel}
-          onEnableMic={() => voiceRef.current?.toggle()}
+          speakingIds={speakingIds}
+          onEnableMic={() => {
+            const wasActive = voiceRef.current?.isActive() ?? false;
+            if (wasActive) {
+              voiceRef.current?.stop();
+              voiceChatRef.current?.disableMic();
+            } else {
+              voiceRef.current?.start();
+              void voiceChatRef.current?.enableMic();
+            }
+          }}
           onTapReciteWord={() => voiceRef.current?.advanceWordByTap()}
+          onSkillCheck={(outcome) => clientRef.current?.submitSkillCheck(outcome)}
           onRequestLock={() => sceneRef.current?.requestPointerLock()}
           onJoystickMove={(x, y) => sceneRef.current?.setJoystickInput(x, y)}
           onLookDelta={(dx, dy) => sceneRef.current?.addLookDelta(dx, dy)}
           onToggleMobileRun={(r) => sceneRef.current?.setMobileRunning(r)}
           onToggleMobileCrouch={(c) => sceneRef.current?.setMobileCrouching(c)}
-          onInteract={() => clientRef.current?.interact()}
+          onInteract={() => {
+            sceneRef.current?.setMobileHoldingInteract(true);
+            clientRef.current?.interact();
+          }}
+          onInteractStop={() => {
+            sceneRef.current?.setMobileHoldingInteract(false);
+            clientRef.current?.stopInteract();
+          }}
           onUseSkill={() => clientRef.current?.useSkill()}
           onToggleFlashlight={() => sceneRef.current?.toggleFlashlight()}
           onRechargeBattery={() => sceneRef.current?.rechargeBattery()}

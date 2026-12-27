@@ -1,9 +1,11 @@
 import {
   CellType,
   ChairData,
+  ChestData,
   DoorData,
   ExitGateData,
   GeneratedMap,
+  HatchData,
   HidingSpotData,
   LightFixtureData,
   LocationTheme,
@@ -425,6 +427,43 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
     });
   }
 
+  // ---- 3 MYSTERY HORROR CHESTS ----
+  const chests: ChestData[] = [];
+  for (let i = 0; i < rooms.length && chests.length < 3; i++) {
+    const r = rooms[(i * 3 + 2) % rooms.length];
+    const cx = r.x + 1;
+    const cz = r.z + r.h - 2;
+    if (grid[cz]?.[cx] === 'wall') continue;
+    const pos = cellCenter(cx, cz);
+    if (shrines.some((s) => Math.hypot(s.x - pos.x, s.z - pos.z) < 3.5)) continue;
+    if (chairs.some((c) => Math.hypot(c.x - pos.x, c.z - pos.z) < 3.0)) continue;
+    chests.push({
+      id: `chest_${chests.length}`,
+      x: pos.x,
+      z: pos.z,
+      rotation: Math.floor(rng() * 4) * (Math.PI / 2),
+      opened: false,
+      openProgress: 0,
+    });
+  }
+
+  // ---- 1 SECRET ESCAPE HATCH (hidden lifeline for last survivor!) ----
+  let hatchPos = cellCenter(Math.floor(GRID_WIDTH / 2), Math.floor(GRID_HEIGHT / 2));
+  for (let i = 0; i < corridorCells.length; i++) {
+    const cc = corridorCells[Math.floor((i * 7 + 5) % corridorCells.length)];
+    const pos = cellCenter(cc.gx, cc.gz);
+    if (shrines.some((s) => Math.hypot(s.x - pos.x, s.z - pos.z) < 4.5)) continue;
+    if (chairs.some((c) => Math.hypot(c.x - pos.x, c.z - pos.z) < 4.0)) continue;
+    hatchPos = pos;
+    break;
+  }
+  const hatch: HatchData = {
+    x: hatchPos.x,
+    z: hatchPos.z,
+    revealed: false,
+    isOpen: false,
+  };
+
   // ---- 10 FLOOR TRAPS ----
   const traps: TrapData[] = [];
   for (let i = 0; i < corridorCells.length && traps.length < 10; i++) {
@@ -470,6 +509,8 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
     shrines,
     pallets,
     chairs,
+    chests,
+    hatch,
     traps,
     props,
     lights,
@@ -673,6 +714,27 @@ function generateAmusementParkMap(seed: number): GeneratedMap {
     triggered: false,
   }));
 
+  // 3 Mystery Horror Chests near park midway stalls & attractions
+  const chestCoords: [number, number][] = [
+    [6, 22],
+    [28, 22],
+    [17, 11],
+  ];
+  const chests: ChestData[] = chestCoords.map(([gx, gz], i) => ({
+    id: `chest_${i}`,
+    ...cellCenter(gx, gz),
+    rotation: i === 2 ? Math.PI : 0,
+    opened: false,
+    openProgress: 0,
+  }));
+
+  // 1 Secret Escape Hatch near the Dungeon / River Pier clearing
+  const hatch: HatchData = {
+    ...cellCenter(19, 14),
+    revealed: false,
+    isOpen: false,
+  };
+
   return {
     seed,
     theme: 'amusement_park',
@@ -690,6 +752,8 @@ function generateAmusementParkMap(seed: number): GeneratedMap {
     shrines,
     pallets,
     chairs,
+    chests,
+    hatch,
     traps,
     props: [], // Outdoor rides & booths rendered by AmusementParkBuilder!
     lights: [],

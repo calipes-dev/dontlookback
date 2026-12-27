@@ -64,8 +64,6 @@ const CreepyEye: React.FC<{ offsetX: number; offsetY: number; blinking: boolean 
 
 export const MainMenu: React.FC<MainMenuProps> = ({
   playerName,
-  onlineCount,
-  connected,
   isMobile,
   onChangeName,
   onPlay,
@@ -126,61 +124,59 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         }}
       />
 
-      {/* Top Bar: Audio Quick Toggle (Left) + Player Profile (Right) */}
-      <div className="flex items-center justify-between gap-2 shrink-0">
+      {/* Top Bar: Fixed height so toggling Rename NEVER shifts centered menu elements! */}
+      <div className="flex items-center justify-between gap-2 shrink-0 h-9">
         <button
           onClick={onToggleMute}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0c0c0f]/82 border border-zinc-700/70 text-zinc-300 hover:text-white hover:border-zinc-500 transition cursor-pointer text-[11px] uppercase tracking-wider"
+          className="flex items-center gap-1.5 h-9 px-2.5 bg-[#0c0c0f]/82 border border-zinc-700/70 text-zinc-300 hover:text-white hover:border-zinc-500 transition cursor-pointer text-[11px] uppercase tracking-wider"
           title={muted ? 'Unmute Audio' : 'Mute Audio'}
         >
           {muted ? <VolumeX className="w-3.5 h-3.5 text-red-500" /> : <Volume2 className="w-3.5 h-3.5" />}
           <span className="hidden sm:inline">{muted ? 'Muted' : 'Audio On'}</span>
         </button>
 
-        {/* Player Profile & Online Status */}
-        <div className="flex items-center gap-2 px-2.5 py-1.5 bg-[#0c0c0f]/82 border border-zinc-700/70 backdrop-blur-sm">
-          <div className="w-7 h-7 bg-red-950/70 border border-red-900/60 flex items-center justify-center text-red-400 shrink-0">
+        {/* Player Profile (fixed height so Rename input causes 0px layout shift!) */}
+        <div className="flex items-center gap-2 h-9 px-2.5 bg-[#0c0c0f]/82 border border-zinc-700/70 backdrop-blur-sm">
+          <div className="w-6 h-6 bg-red-950/70 border border-red-900/60 flex items-center justify-center text-red-400 shrink-0">
             <User className="w-3.5 h-3.5" />
           </div>
-          <div className="text-left">
+          <div className="h-5 flex items-center">
             {editingName ? (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 h-5">
                 <input
                   type="text"
                   value={draftName}
                   maxLength={20}
                   autoFocus
                   onChange={(e) => setDraftName(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && saveName()}
-                  className="w-24 sm:w-32 bg-zinc-900 border border-zinc-700 px-1.5 py-0.5 text-xs text-white focus:outline-none focus:border-red-600"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') saveName();
+                    if (e.key === 'Escape') setEditingName(false);
+                  }}
+                  className="w-24 sm:w-32 h-5 bg-zinc-900 border border-zinc-600 px-1.5 py-0 text-xs leading-none text-white focus:outline-none focus:border-red-600"
                 />
                 <button
+                  type="button"
                   onClick={saveName}
-                  className="p-1 bg-red-800 hover:bg-red-700 text-white cursor-pointer"
+                  className="h-5 w-5 flex items-center justify-center bg-red-800 hover:bg-red-700 text-white cursor-pointer shrink-0"
+                  aria-label="Save Name"
                 >
                   <Check className="w-3 h-3" />
                 </button>
               </div>
             ) : (
               <button
+                type="button"
                 onClick={() => {
                   setDraftName(playerName);
                   setEditingName(true);
                 }}
-                className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100 hover:text-white cursor-pointer"
+                className="flex items-center gap-1.5 h-5 text-xs font-semibold text-zinc-100 hover:text-white cursor-pointer"
               >
                 <span className="truncate max-w-[110px] sm:max-w-[160px]">{playerName}</span>
                 <Edit3 className="w-3 h-3 text-zinc-500 shrink-0" />
               </button>
             )}
-            <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 leading-none mt-0.5">
-              <span
-                className={`inline-block w-1.5 h-1.5 rounded-full ${
-                  connected ? 'bg-emerald-400' : 'bg-zinc-600'
-                }`}
-              />
-              <span>{connected ? `${onlineCount} Online` : 'Offline'}</span>
-            </div>
           </div>
         </div>
       </div>

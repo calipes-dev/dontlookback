@@ -569,75 +569,326 @@ export function createMonsterFaceTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Realistic young survivor face texture (warm skin, expressive dark eyes, eyebrows, nose, lips) */
-export function createSurvivorFaceTexture(variant: 'boy' | 'girl'): THREE.CanvasTexture {
+/**
+ * High-detail 512x512 stylized horror survivor face texture accurately mapped to SphereGeometry front UVs
+ * (center u=0.5 -> x=256, eyes at ±22° -> x=222 & x=290 so faces are crisp, expressive & undistorted!).
+ */
+export function createSurvivorFaceTexture(
+  variant: 'boy' | 'girl' | 'healer' | 'decoder' | 'rescuer' | 'support'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  const isFem = variant === 'girl' || variant === 'healer' || variant === 'support';
+  const skinBase =
+    variant === 'healer'
+      ? '#f0d4be'
+      : variant === 'decoder'
+      ? '#e6c8b0'
+      : variant === 'rescuer'
+      ? '#d8ad8a'
+      : variant === 'support'
+      ? '#eccbb2'
+      : isFem
+      ? '#ecd0b9'
+      : '#deb492';
+  const skinMid =
+    variant === 'healer'
+      ? '#dbb69b'
+      : variant === 'decoder'
+      ? '#cca68a'
+      : variant === 'rescuer'
+      ? '#ba8c69'
+      : variant === 'support'
+      ? '#d4ab8c'
+      : isFem
+      ? '#d3aa8c'
+      : '#c29270';
+  const skinShadow = '#7d543e';
+
+  const eyeColor =
+    variant === 'healer'
+      ? '#1e7a5c'
+      : variant === 'decoder'
+      ? '#256fa8'
+      : variant === 'rescuer'
+      ? '#8a4c1d'
+      : variant === 'support'
+      ? '#6e3ba6'
+      : '#3b2c26';
+
+  const browColor =
+    variant === 'healer'
+      ? '#2b1b15'
+      : variant === 'decoder'
+      ? '#171720'
+      : variant === 'rescuer'
+      ? '#1d1412'
+      : variant === 'support'
+      ? '#3d2515'
+      : '#211815';
+
+  // Full base fill + soft warm front-face lighting gradient
+  ctx.fillStyle = skinMid;
+  ctx.fillRect(0, 0, 512, 512);
+
+  const grad = ctx.createRadialGradient(256, 250, 18, 256, 260, 165);
+  grad.addColorStop(0, skinBase);
+  grad.addColorStop(0.65, skinMid);
+  grad.addColorStop(1, skinShadow);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle ambient occlusion under chin & temples
+  const chinShade = ctx.createRadialGradient(256, 360, 8, 256, 355, 76);
+  chinShade.addColorStop(0, 'rgba(92, 56, 40, 0.34)');
+  chinShade.addColorStop(1, 'rgba(92, 56, 40, 0)');
+  ctx.fillStyle = chinShade;
+  ctx.fillRect(160, 290, 192, 130);
+
+  // Soft horror cheek blush / contour
+  ctx.fillStyle = isFem ? 'rgba(198, 92, 84, 0.22)' : 'rgba(165, 82, 70, 0.14)';
+  ctx.beginPath();
+  ctx.ellipse(210, 276, 22, 11, -0.1, 0, Math.PI * 2);
+  ctx.ellipse(302, 276, 22, 11, 0.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle horror under-eye fatigue shading (stronger on Decoder & Rescuer!)
+  ctx.fillStyle =
+    variant === 'decoder' || variant === 'rescuer'
+      ? 'rgba(72, 48, 62, 0.26)'
+      : 'rgba(95, 62, 68, 0.14)';
+  ctx.beginPath();
+  ctx.ellipse(222, 258, 17, 6.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(290, 258, 17, 6.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Expressive Eyes (properly placed at x=222 & x=290, y=244 on 512x512!)
+  [222, 290].forEach((ex, idx) => {
+    const dir = idx === 0 ? -1 : 1;
+
+    // Upper eyelid crease
+    ctx.strokeStyle = 'rgba(96, 62, 46, 0.55)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(ex, 245, 17.5, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+
+    // Sclera (soft warm white)
+    ctx.fillStyle = '#f4f1eb';
+    ctx.beginPath();
+    ctx.ellipse(ex, 246, 15.5, isFem ? 11.2 : 9.6, dir * -0.05, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle upper sclera shadow for 3D depth
+    ctx.fillStyle = 'rgba(65, 58, 72, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(ex, 240, 14.5, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer dark limbal ring + vivid role-colored iris gradient
+    const irisR = isFem ? 9.2 : 8.2;
+    const irisGrad = ctx.createRadialGradient(ex, 247, 2, ex, 246, irisR);
+    irisGrad.addColorStop(0, '#120e0e');
+    irisGrad.addColorStop(0.45, eyeColor);
+    irisGrad.addColorStop(0.85, eyeColor);
+    irisGrad.addColorStop(1, '#141114');
+    ctx.fillStyle = irisGrad;
+    ctx.beginPath();
+    ctx.arc(ex, 246, irisR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pupil
+    ctx.fillStyle = '#0c0a0d';
+    ctx.beginPath();
+    ctx.arc(ex, 246, irisR * 0.48, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp dual specular catchlights (gives eyes life!)
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(ex - 3.2, 242.5, 2.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.78)';
+    ctx.beginPath();
+    ctx.arc(ex + 3.2, 249.2, 1.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Thick expressive upper eyelash line + outer wing flick
+    ctx.strokeStyle = '#140e0d';
+    ctx.lineWidth = isFem ? 3.8 : 3.0;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ex - 15.5, 246);
+    ctx.quadraticCurveTo(ex, 232.5, ex + 15.5, 245.5);
+    ctx.stroke();
+
+    if (isFem) {
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(ex + dir * 14.5, 244.5);
+      ctx.lineTo(ex + dir * 19.5, 240.5);
+      ctx.stroke();
+    }
+
+    // Soft lower lash line
+    ctx.strokeStyle = 'rgba(38, 24, 22, 0.45)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(ex - 11, 254.5);
+    ctx.quadraticCurveTo(ex, 257.5, ex + 11, 254.5);
+    ctx.stroke();
+  });
+
+  // Expressive Eyebrows tailored to each character's personality!
+  ctx.strokeStyle = browColor;
+  ctx.lineWidth = isFem ? 3.2 : 4.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (variant === 'rescuer') {
+    // Fierce, protective knitted brows
+    ctx.moveTo(203, 223);
+    ctx.quadraticCurveTo(222, 220, 238, 227);
+    ctx.moveTo(309, 223);
+    ctx.quadraticCurveTo(290, 220, 274, 227);
+  } else if (variant === 'healer') {
+    // Gentle, compassionate arched brows
+    ctx.moveTo(204, 227);
+    ctx.quadraticCurveTo(222, 217, 238, 224);
+    ctx.moveTo(308, 227);
+    ctx.quadraticCurveTo(290, 217, 274, 224);
+  } else {
+    // Focused, determined survivor brows
+    ctx.moveTo(204, 226);
+    ctx.quadraticCurveTo(222, 218, 238, 224);
+    ctx.moveTo(308, 226);
+    ctx.quadraticCurveTo(290, 218, 274, 224);
+  }
+  ctx.stroke();
+
+  // Contoured Nose Bridge + Soft Nostrils + Tip Highlight
+  ctx.strokeStyle = 'rgba(108, 68, 48, 0.48)';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.moveTo(254, 248);
+  ctx.lineTo(251, 276);
+  ctx.quadraticCurveTo(256, 282, 261, 276);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255, 238, 224, 0.32)';
+  ctx.beginPath();
+  ctx.ellipse(256, 274, 3.5, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Role-specific facial details (freckles on Support, cheek scar + stubble on Rescuer!)
+  if (variant === 'support') {
+    ctx.fillStyle = 'rgba(130, 74, 48, 0.38)';
+    [
+      [212, 272],
+      [220, 276],
+      [226, 271],
+      [286, 271],
+      [292, 276],
+      [300, 272],
+    ].forEach(([fx, fy]) => {
+      ctx.beginPath();
+      ctx.arc(fx, fy, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  } else if (variant === 'rescuer') {
+    // Weathered cheek scar
+    ctx.strokeStyle = 'rgba(138, 56, 52, 0.65)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(292, 266);
+    ctx.lineTo(308, 288);
+    ctx.stroke();
+    // Subtle jawline stubble
+    ctx.fillStyle = 'rgba(42, 30, 24, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(256, 326, 44, 22, 0, 0, Math.PI);
+    ctx.fill();
+  }
+
+  // Sculpted Lips (upper bow, parting line, soft lower lip highlight)
+  const lipColor = isFem ? '#bc6a66' : '#a8695e';
+  ctx.fillStyle = lipColor;
+  ctx.beginPath();
+  ctx.moveTo(239, 302);
+  ctx.quadraticCurveTo(248, 297, 256, 300);
+  ctx.quadraticCurveTo(264, 297, 273, 302);
+  ctx.quadraticCurveTo(256, 314, 239, 302);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(78, 36, 34, 0.65)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(240, 302.5);
+  ctx.quadraticCurveTo(256, 305.5, 272, 302.5);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255, 225, 220, 0.3)';
+  ctx.beginPath();
+  ctx.ellipse(256, 307, 7, 2.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Tailored Victorian/Gothic coat cloth texture (fabric weave, double seams, brass buttons & hem weathering) */
+export function createCoatFabricTexture(baseHex: number, accentHex: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
-  const grad = ctx.createRadialGradient(128, 120, 18, 128, 128, 136);
-  grad.addColorStop(0, variant === 'girl' ? '#e5be9e' : '#dba984');
-  grad.addColorStop(0.7, variant === 'girl' ? '#c99876' : '#bd8a65');
-  grad.addColorStop(1, '#7a523c');
-  ctx.fillStyle = grad;
+  const baseColor = '#' + baseHex.toString(16).padStart(6, '0');
+  const accentColor = '#' + accentHex.toString(16).padStart(6, '0');
+
+  ctx.fillStyle = baseColor;
   ctx.fillRect(0, 0, 256, 256);
 
-  ctx.fillStyle = 'rgba(180, 88, 76, 0.14)';
-  ctx.beginPath();
-  ctx.ellipse(84, 148, 22, 13, 0, 0, Math.PI * 2);
-  ctx.ellipse(172, 148, 22, 13, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = '#1b1412';
-  ctx.lineWidth = variant === 'boy' ? 5.2 : 3.8;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(74, 96);
-  ctx.quadraticCurveTo(96, 89, 114, 96);
-  ctx.moveTo(142, 96);
-  ctx.quadraticCurveTo(160, 89, 182, 96);
-  ctx.stroke();
-
-  [94, 162].forEach((ex) => {
-    ctx.fillStyle = '#f2eee8';
+  // Subtle woven tweed / wool fabric grain
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.1)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 256; i += 4) {
     ctx.beginPath();
-    ctx.ellipse(ex, 116, 15, 9.5, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i, 256);
+    ctx.moveTo(0, i);
+    ctx.lineTo(256, i);
+    ctx.stroke();
+  }
 
-    ctx.fillStyle = '#1a1210';
+  // Vertical tailored panel seams
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.24)';
+  ctx.lineWidth = 2;
+  [64, 128, 192].forEach((sx) => {
     ctx.beginPath();
-    ctx.arc(ex, 116, 7.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(ex - 2.5, 113.5, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = '#18100e';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.arc(ex, 117, 15, Math.PI * 1.12, Math.PI * 1.88);
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, 256);
     ctx.stroke();
   });
 
-  ctx.strokeStyle = 'rgba(105, 65, 45, 0.55)';
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.moveTo(128, 116);
-  ctx.lineTo(125, 144);
-  ctx.quadraticCurveTo(128, 150, 133, 144);
-  ctx.stroke();
+  // Accent hem trim stripe near bottom of coat
+  ctx.fillStyle = accentColor;
+  ctx.fillRect(0, 232, 256, 10);
 
-  ctx.fillStyle = variant === 'girl' ? '#b86c63' : '#a8695c';
-  ctx.beginPath();
-  ctx.moveTo(108, 174);
-  ctx.quadraticCurveTo(128, 168, 148, 174);
-  ctx.quadraticCurveTo(128, 185, 108, 174);
-  ctx.fill();
+  // Subtle horror hem dirt & shadow gradient
+  const hemGrad = ctx.createLinearGradient(0, 190, 0, 256);
+  hemGrad.addColorStop(0, 'rgba(0,0,0,0)');
+  hemGrad.addColorStop(1, 'rgba(14,10,8,0.42)');
+  ctx.fillStyle = hemGrad;
+  ctx.fillRect(0, 190, 256, 66);
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
   return tex;
 }
