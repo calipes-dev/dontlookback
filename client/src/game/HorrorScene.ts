@@ -1586,7 +1586,14 @@ export class HorrorScene {
 
   public requestPointerLock(): void {
     if (!this.menuMode && document.pointerLockElement !== this.renderer.domElement) {
-      this.renderer.domElement.requestPointerLock?.();
+      try {
+        const res = this.renderer.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {
+        // Ignore pointer lock rejection in restricted/iframe browsers
+      }
     }
   }
 

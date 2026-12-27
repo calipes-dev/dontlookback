@@ -94,7 +94,7 @@ export class GameClient {
         this.socket = null;
         this.activateServerlessMode();
       }
-    }, 1800);
+    }, 3500);
 
     socket.on('connect', () => {
       window.clearTimeout(fallbackTimer);
@@ -137,6 +137,14 @@ export class GameClient {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'heartbeat', playerToken: this.playerToken }),
         });
+        if (r.status === 404) {
+          // Local dev without Vercel serverless runtime — stop polling heartbeat cleanly
+          if (this.heartbeatTimer) {
+            clearInterval(this.heartbeatTimer);
+            this.heartbeatTimer = null;
+          }
+          return;
+        }
         if (!r.ok) return;
         const data = await r.json();
         if (typeof data.onlineCount === 'number') {
