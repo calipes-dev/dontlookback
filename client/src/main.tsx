@@ -5,6 +5,7 @@ import './index.css';
 
 async function clearCachesAndReload(): Promise<void> {
   try {
+    localStorage.removeItem('dlb_active_session_v1');
     if ('serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
       await Promise.all(regs.map((r) => r.unregister()));

@@ -247,18 +247,22 @@ export const App: React.FC = () => {
           setLobbyError(null);
           const saved = readActiveSession();
           if (saved?.roomCode && prevPhaseRef.current === 'menu') {
-            void client.checkSession(saved.roomCode).then((res) => {
-              if (res?.active && res.roomCode && res.theme && res.role) {
-                setReconnectSession({
-                  roomCode: res.roomCode,
-                  theme: res.theme,
-                  role: res.role,
-                  timeRemaining: res.timeRemaining ?? 0,
-                });
-              } else {
-                clearActiveSession();
-                setReconnectSession(null);
-              }
+            queueMicrotask(() => {
+              const activeClient = clientRef.current;
+              if (!activeClient) return;
+              void activeClient.checkSession(saved.roomCode).then((res) => {
+                if (res?.active && res.roomCode && res.theme && res.role) {
+                  setReconnectSession({
+                    roomCode: res.roomCode,
+                    theme: res.theme,
+                    role: res.role,
+                    timeRemaining: res.timeRemaining ?? 0,
+                  });
+                } else {
+                  clearActiveSession();
+                  setReconnectSession(null);
+                }
+              });
             });
           }
         }

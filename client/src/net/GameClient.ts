@@ -101,7 +101,11 @@ export class GameClient {
     if (explicitServerUrl || isLocalHost) {
       this.initSocketWithFallback(explicitServerUrl || undefined);
     } else {
-      this.activateServerlessMode();
+      // Defer activation to next microtask so `const client = new GameClient(...)` ALWAYS finishes initializing
+      // before callbacks like onConnectedChange run (prevents TDZ ReferenceError on Vercel!)
+      queueMicrotask(() => {
+        if (!this.disposed) this.activateServerlessMode();
+      });
     }
   }
 
