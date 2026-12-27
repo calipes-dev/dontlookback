@@ -1,0 +1,804 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  GameEventPayload,
+  GameSettings,
+  GeneratedMap,
+  LocationTheme,
+  RoomStatePayload,
+  SurvivorRole,
+} from '@shared/types';
+import { GameClient } from './net/GameClient';
+import { HorrorScene, PlayerVitals } from './game/HorrorScene';
+import { soundEngine } from './audio/SoundEngine';
+import { ScriptureVoiceEngine } from './audio/ScriptureVoiceEngine';
+import { BibleVerse, DEFENSE_VERSES } from '@shared/bibleVerses';
+import { generateMap } from '@shared/mapGenerator';
+import { MainMenu } from './components/MainMenu';
+import { SettingsModal } from './components/SettingsModal';
+import { LobbyModal } from './components/LobbyModal';
+import { GameHUD } from './components/GameHUD';
+import { GameOverModal } from './components/GameOverModal';
+import { RotateDeviceOverlay } from './components/RotateDeviceOverlay';
+import { LeaderboardModal } from './components/LeaderboardModal';
+import { LoadingOverlay } from './components/LoadingOverlay';
+import { ReconnectModal, ReconnectSessionInfo } from './components/ReconnectModal';
+
+const SERVER_URL = import.meta.env.VITE_SERVER_URL?.trim() || undefined;
+const SETTINGS_KEY = 'dlb_settings_v1';
+const NAME_KEY = 'dlb_player_name_v1';
+const TOKEN_KEY = 'dlb_player_token_v1';
+const SESSION_KEY = 'dlb_active_session_v1';
+
+const getOrCreatePlayerToken = (): string => {
+  try {
+    let tok = localStorage.getItem(TOKEN_KEY);
+    if (!tok) {
+      tok = `pt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+      localStorage.setItem(TOKEN_KEY, tok);
+    }
+    return tok;
+  } catch {
+    return `pt_${Math.random().toString(36).slice(2, 12)}`;
+  }
+};
+
+const saveActiveSession = (roomCode: string) => {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ roomCode }));
+  } catch {
+    // ignore
+  }
+};
+
+const readActiveSession = (): { roomCode: string } | null => {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
+
+const clearActiveSession = () => {
+  try {
+    localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
+  }
+};
+
+const detectMobile = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const hasTouch =
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0 ||
+    window.matchMedia('(pointer: coarse)').matches;
+  const isCompactViewport = Math.min(window.innerWidth, window.innerHeight) <= 540;
+  return hasTouch || isCompactViewport;
+};
+
+const DEFAULT_SETTINGS: GameSettings = {
+  masterVolume: 0.8,
+  musicVolume: 0.65,
+  sfxVolume: 0.85,
+  muted: false,
+  videoQuality: detectMobile() ? 'medium' : 'high',
+};
+
+export const App: React.FC = () => {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<HorrorScene | null>(null);
+  const clientRef = useRef<GameClient | null>(null);
+
+  const [playerName, setPlayerName] = useState<string>(() => {
+    return localStorage.getItem(NAME_KEY) || `Survivor${Math.floor(100 + Math.random() * 899)}`;
+  });
+
+  const [settings, setSettings] = useState<GameSettings>(() => {
+    try {
+      const saved = localStorage.getItem(SETTINGS_KEY);
+      return saved ? { ...DEFAULT_SETTINGS, ...JSON.parse(saved) } : DEFAULT_SETTINGS;
+    } catch {
+      return DEFAULT_SETTINGS;
+    }
+  });
+
+  const [showSettings, setShowSettings] = useState(false);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [showMultiplayer, setShowMultiplayer] = useState(false);
+  const [room, setRoom] = useState<RoomStatePayload | null>(null);
+  const [localId, setLocalId] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [onlineCount, setOnlineCount] = useState(1);
+  const [lobbyBusy, setLobbyBusy] = useState(false);
+  const [lobbyError, setLobbyError] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const [flashlightOn, setFlashlightOn] = useState(true);
+  const [isPointerLocked, setIsPointerLocked] = useState(false);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [showGameOverDelayed, setShowGameOverDelayed] = useState(false);
+  const [currentMap, setCurrentMap] = useState<GeneratedMap | null>(null);
+  const [vitals, setVitals] = useState<PlayerVitals>({
+    battery: 100,
+    stamina: 100,
+    isCrouching: false,
+    isRunning: false,
+    isExhausted: false,
+    surface: 'concrete',
+    nearbyHidingSpot: null,
+  });
+  const [ambientScareFlash, setAmbientScareFlash] = useState(false);
+  const [bonkFlash, setBonkFlash] = useState(false);
+  const playerTokenRef = useRef<string>(getOrCreatePlayerToken());
+  const [loadingState, setLoadingState] = useState<{
+    active: boolean;
+    theme: LocationTheme;
+    progress: number;
+    stage: string;
+    isReconnect: boolean;
+  } | null>(null);
+  const [reconnectSession, setReconnectSession] = useState<ReconnectSessionInfo | null>(null);
+  const [reconnectBusy, setReconnectBusy] = useState(false);
+  const loadingMapRef = useRef(false);
+  const latestRoomRef = useRef<RoomStatePayload | null>(null);
+
+  // Scripture & Microphone state
+  const voiceRef = useRef<ScriptureVoiceEngine | null>(null);
+  const [activeVerse, setActiveVerse] = useState<BibleVerse | null>(null);
+  const [verseMatchedCount, setVerseMatchedCount] = useState(0);
+  const [verseMismatch, setVerseMismatch] = useState(false);
+  const [lastHeardWord, setLastHeardWord] = useState('');
+  const [micStatus, setMicStatus] = useState<'off' | 'listening' | 'denied' | 'unsupported'>('off');
+  const [micLevel, setMicLevel] = useState(0);
+  const activeVerseRef = useRef<BibleVerse | null>(null);
+
+  const [isMobile, setIsMobile] = useState<boolean>(detectMobile);
+  const [isPortrait, setIsPortrait] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(orientation: portrait)').matches || window.innerHeight > window.innerWidth;
+  });
+
+  useEffect(() => {
+    const updateDeviceLayout = () => {
+      const portrait =
+        window.matchMedia('(orientation: portrait)').matches ||
+        window.innerHeight > window.innerWidth;
+      setIsPortrait(portrait);
+      setIsMobile(detectMobile());
+    };
+    updateDeviceLayout();
+    window.addEventListener('resize', updateDeviceLayout);
+    window.addEventListener('orientationchange', updateDeviceLayout);
+    return () => {
+      window.removeEventListener('resize', updateDeviceLayout);
+      window.removeEventListener('orientationchange', updateDeviceLayout);
+    };
+  }, []);
+
+  const requestLandscapeFullscreen = async () => {
+    try {
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void>;
+      };
+      if (!document.fullscreenElement) {
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      }
+      const orientation = screen.orientation as ScreenOrientation & {
+        lock?: (mode: string) => Promise<void>;
+      };
+      if (orientation?.lock) {
+        await orientation.lock('landscape');
+      }
+    } catch {
+      // Orientation lock is only supported in fullscreen / installed PWA on some browsers
+    }
+  };
+
+  const prevPhaseRef = useRef<string>('menu');
+  const prevSeedRef = useRef<number>(-1);
+  const bannerTimerRef = useRef<number | null>(null);
+
+  const showBanner = (msg: string) => {
+    setBannerMessage(msg);
+    if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = window.setTimeout(() => setBannerMessage(null), 3500);
+  };
+
+  // Persist settings & apply to audio + 3D renderer
+  useEffect(() => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    soundEngine.updateSettings(settings);
+    sceneRef.current?.applyQuality(settings.videoQuality);
+  }, [settings]);
+
+  useEffect(() => {
+    localStorage.setItem(NAME_KEY, playerName);
+  }, [playerName]);
+
+  // Initialize Unified GameClient (Vercel + Neon Serverless in production, Socket.IO in local dev) & 3D HorrorScene
+  useEffect(() => {
+    const client = new GameClient(playerTokenRef.current, {
+      onConnectedChange: (isConn, id) => {
+        setConnected(isConn);
+        setLocalId(id);
+        if (isConn) {
+          setLobbyError(null);
+          const saved = readActiveSession();
+          if (saved?.roomCode && prevPhaseRef.current === 'menu') {
+            void client.checkSession(saved.roomCode).then((res) => {
+              if (res?.active && res.roomCode && res.theme && res.role) {
+                setReconnectSession({
+                  roomCode: res.roomCode,
+                  theme: res.theme,
+                  role: res.role,
+                  timeRemaining: res.timeRemaining ?? 0,
+                });
+              } else {
+                clearActiveSession();
+                setReconnectSession(null);
+              }
+            });
+          }
+        }
+      },
+      onOnlineCount: (count) => {
+        setOnlineCount(count);
+      },
+      onRoomState: (nextRoom) => {
+        latestRoomRef.current = nextRoom;
+        setRoom(nextRoom);
+        const myId = client.getLocalId();
+        setLocalId(myId);
+
+        if (nextRoom.phase === 'loading' || nextRoom.phase === 'playing') {
+          setShowGameOverDelayed(false);
+          if (nextRoom.code !== 'SOLO') {
+            saveActiveSession(nextRoom.code);
+          }
+
+          const needsMapBuild =
+            (prevPhaseRef.current !== 'loading' && prevPhaseRef.current !== 'playing') ||
+            prevSeedRef.current !== nextRoom.mapSeed;
+
+          if (needsMapBuild) {
+            prevSeedRef.current = nextRoom.mapSeed;
+            const isReconnectLoad = prevPhaseRef.current === 'reconnecting';
+            const generated = generateMap(nextRoom.mapSeed, nextRoom.theme);
+            setCurrentMap(generated);
+            setShowMultiplayer(false);
+            setReconnectSession(null);
+            loadingMapRef.current = true;
+            setLoadingState({
+              active: true,
+              theme: nextRoom.theme,
+              progress: 8,
+              stage: isReconnectLoad ? 'Reconnecting to squad...' : 'Preparing nightmare...',
+              isReconnect: isReconnectLoad,
+            });
+
+            void (async () => {
+              await sceneRef.current?.loadMatchMapAsync(
+                nextRoom.mapSeed,
+                nextRoom.theme,
+                myId,
+                (pct, stage) => {
+                  setLoadingState((prev) =>
+                    prev ? { ...prev, progress: pct, stage } : null
+                  );
+                }
+              );
+              loadingMapRef.current = false;
+              if (latestRoomRef.current) {
+                sceneRef.current?.syncState(latestRoomRef.current, myId);
+              }
+              soundEngine.setTheme(nextRoom.theme);
+
+              // Signal ready & wait if other human players are still loading!
+              if (latestRoomRef.current?.phase === 'loading') {
+                setLoadingState((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        progress: 100,
+                        stage: `Waiting for other players (${latestRoomRef.current?.readyCount ?? 1}/${latestRoomRef.current?.humanTotal ?? 1})...`,
+                      }
+                    : null
+                );
+                client.clientReady();
+              } else {
+                soundEngine.setMusicMode('gameplay');
+                voiceRef.current?.start();
+                setLoadingState(null);
+              }
+            })();
+          } else if (nextRoom.phase === 'loading' && !loadingMapRef.current) {
+            setLoadingState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    progress: 100,
+                    stage: `Waiting for other players (${nextRoom.readyCount ?? 1}/${nextRoom.humanTotal ?? 1})...`,
+                  }
+                : null
+            );
+          } else if (nextRoom.phase === 'playing' && !loadingMapRef.current) {
+            if (prevPhaseRef.current === 'loading') {
+              soundEngine.setMusicMode('gameplay');
+              voiceRef.current?.start();
+              setLoadingState(null);
+            }
+            sceneRef.current?.syncState(nextRoom, myId);
+          }
+
+          // Activate a Bible verse when cleansing a Cursed Shrine OR when Entity is close
+          const me = nextRoom.players.find((p) => p.id === myId);
+          if (me && me.status === 'alive') {
+            const distCreature = Math.hypot(nextRoom.creature.x - me.x, nextRoom.creature.z - me.z);
+            const nearShrine = nextRoom.shrines.some(
+              (s) => !s.completed && Math.hypot(s.x - me.x, s.z - me.z) < 3.4
+            );
+            const entityDanger =
+              distCreature < 19 &&
+              nextRoom.creature.behavior !== 'retreat' &&
+              nextRoom.creature.stunTimer <= 0;
+
+            if (nearShrine || entityDanger) {
+              if (!activeVerseRef.current) {
+                const chosen = DEFENSE_VERSES[Math.floor(Math.random() * DEFENSE_VERSES.length)];
+                activeVerseRef.current = chosen;
+                setActiveVerse(chosen);
+                voiceRef.current?.setVerse(chosen);
+              }
+            } else if (activeVerseRef.current) {
+              activeVerseRef.current = null;
+              setActiveVerse(null);
+              voiceRef.current?.setVerse(null);
+            }
+          } else if (activeVerseRef.current) {
+            activeVerseRef.current = null;
+            setActiveVerse(null);
+            voiceRef.current?.setVerse(null);
+          }
+        } else if (nextRoom.phase === 'lobby') {
+          clearActiveSession();
+          setLoadingState(null);
+          voiceRef.current?.stop();
+          activeVerseRef.current = null;
+          setActiveVerse(null);
+          if (prevPhaseRef.current === 'playing' || prevPhaseRef.current === 'ended') {
+            sceneRef.current?.exitPointerLock();
+            sceneRef.current?.setupMenuHallway();
+          }
+          soundEngine.setMusicMode('lobby');
+          setShowMultiplayer(true);
+        } else if (nextRoom.phase === 'ended') {
+          clearActiveSession();
+          setLoadingState(null);
+          sceneRef.current?.syncState(nextRoom, myId);
+          voiceRef.current?.stop();
+          activeVerseRef.current = null;
+          setActiveVerse(null);
+          sceneRef.current?.exitPointerLock();
+          soundEngine.setMusicMode('gameover');
+          const meEnded = nextRoom.players.find((p) => p.id === myId);
+          if (meEnded?.status === 'eliminated' || meEnded?.status === 'chaired') {
+            window.setTimeout(() => setShowGameOverDelayed(true), 2200);
+          } else {
+            setShowGameOverDelayed(true);
+          }
+        }
+
+        prevPhaseRef.current = nextRoom.phase;
+      },
+      onGameEvent: (evt: GameEventPayload) => {
+        if (evt.message) {
+          showBanner(evt.message);
+        }
+        if (evt.vfx) {
+          sceneRef.current?.triggerSkillVfx(evt.vfx, evt.x, evt.z);
+        }
+        if (evt.type === 'player_hit' || evt.type === 'player_downed') {
+          sceneRef.current?.triggerBonkSwing();
+        }
+        if (
+          (evt.type === 'player_hit' || evt.type === 'player_downed') &&
+          evt.playerId === client.getLocalId()
+        ) {
+          setBonkFlash(true);
+          window.setTimeout(() => setBonkFlash(false), 420);
+        }
+        switch (evt.sound) {
+          case 'creature_step':
+            if (evt.x !== undefined && evt.z !== undefined) soundEngine.playCreatureStep(evt.x, evt.z);
+            break;
+          case 'creature_breath':
+          case 'creature_growl':
+          case 'creature_roar':
+            if (evt.x !== undefined && evt.z !== undefined) {
+              soundEngine.playCreatureVocal(evt.sound, evt.x, evt.z);
+            }
+            break;
+          case 'door_open':
+          case 'door_close':
+          case 'door_slam':
+            soundEngine.playDoor(evt.sound === 'door_slam', evt.x ?? 0, evt.z ?? 0);
+            break;
+          case 'locker_close':
+          case 'locker_rattle':
+          case 'hiding_enter':
+          case 'hiding_exit':
+            soundEngine.playLocker(evt.sound === 'locker_rattle', evt.x ?? 0, evt.z ?? 0);
+            break;
+          case 'pickup_key':
+          case 'key_insert':
+            soundEngine.playPickup(true);
+            break;
+          case 'pickup_valuable':
+            soundEngine.playPickup(false);
+            break;
+          case 'power_out':
+            soundEngine.playPowerOutage(false);
+            break;
+          case 'power_on':
+            soundEngine.playPowerOutage(true);
+            break;
+          case 'jumpscare':
+            if (evt.type === 'player_chaired') {
+              soundEngine.playJumpscare();
+            }
+            break;
+          case 'escaped':
+          case 'exit_unlocked':
+            soundEngine.playEscaped();
+            break;
+          case 'holy_repel':
+            soundEngine.playHolyRepel();
+            sceneRef.current?.triggerHolyBurst();
+            break;
+          case 'mimic_human':
+          case 'mimic_cat':
+          case 'mimic_dog':
+            soundEngine.playMimicLure(evt.sound, evt.x ?? 0, evt.z ?? 0);
+            break;
+          case 'mimic_reveal':
+            soundEngine.playMimicReveal(evt.x ?? 0, evt.z ?? 0);
+            break;
+          case 'distant_knock':
+          case 'whisper':
+          case 'creak':
+          case 'phantom_step':
+            soundEngine.playScaryAmbient(evt.sound, evt.x, evt.z);
+            break;
+          case 'baby_laugh':
+            soundEngine.playBabyLaugh(evt.x, evt.z);
+            break;
+          case 'thunder':
+            soundEngine.playThunder();
+            sceneRef.current?.triggerLightning();
+            if (Math.random() < 0.45) {
+              soundEngine.playJumpScareSting();
+              setAmbientScareFlash(true);
+              window.setTimeout(() => setAmbientScareFlash(false), 240);
+            }
+            break;
+          default:
+            break;
+        }
+      },
+    });
+    clientRef.current = client;
+
+    if (mountRef.current) {
+      sceneRef.current = new HorrorScene(mountRef.current, {
+        onSendInput: (input) => client.sendInput(input),
+        onInteract: () => client.interact(),
+        onUseSkill: () => client.useSkill(),
+        onPromptChange: (p) => setPrompt(p),
+        onFlashlightChange: (on) => setFlashlightOn(on),
+        onPointerLockChange: (locked) => setIsPointerLocked(locked),
+        onVitalsChange: (v) => setVitals(v),
+      });
+      sceneRef.current.applyQuality(settings.videoQuality);
+    }
+
+    voiceRef.current = new ScriptureVoiceEngine({
+      onProgress: (matched, heard, mismatch) => {
+        setVerseMatchedCount(matched);
+        setLastHeardWord(heard);
+        setVerseMismatch(mismatch);
+      },
+      onComplete: () => {
+        client.repelCreature();
+        soundEngine.playHolyRepel();
+        sceneRef.current?.triggerHolyBurst();
+        activeVerseRef.current = null;
+        setActiveVerse(null);
+      },
+      onMicLevel: (lvl) => setMicLevel(lvl),
+      onStatusChange: (st) => setMicStatus(st),
+    });
+
+    return () => {
+      voiceRef.current?.stop();
+      client.dispose();
+      sceneRef.current?.dispose();
+    };
+  }, []);
+
+  const handleFindMatch = async () => {
+    setLobbyError(null);
+    const client = clientRef.current;
+    if (!client) return;
+    setLobbyBusy(true);
+    const res = await client.findMatch(playerName);
+    setLobbyBusy(false);
+    if (!res.ok) {
+      setLobbyError(res.error || 'Could not find a match.');
+    } else if (res.state) {
+      setRoom(res.state);
+      soundEngine.setMusicMode('lobby');
+    }
+  };
+
+  const handleCreateRoom = async (autoStart = false, soloTheme?: LocationTheme, soloRole?: SurvivorRole) => {
+    setLobbyError(null);
+    const client = clientRef.current;
+    if (!client) return;
+    setLobbyBusy(true);
+
+    if (autoStart) {
+      const res = await client.playSolo(playerName, soloRole ?? 'decoder', soloTheme);
+      setLobbyBusy(false);
+      if (!res.ok) {
+        setLobbyError(res.error || 'Could not start solo match.');
+      } else if (res.state) {
+        setRoom(res.state);
+      }
+      return;
+    }
+
+    const res = await client.createRoom(playerName);
+    setLobbyBusy(false);
+    if (!res.ok) {
+      setLobbyError(res.error || 'Could not create room.');
+    } else if (res.state) {
+      setRoom(res.state);
+      soundEngine.setMusicMode('lobby');
+    }
+  };
+
+  const handleSelectRole = (role: SurvivorRole) => {
+    clientRef.current?.selectRole(role);
+  };
+
+  const handleJoinRoom = async (code: string) => {
+    setLobbyError(null);
+    const client = clientRef.current;
+    if (!client) return;
+    setLobbyBusy(true);
+    const res = await client.joinRoom(code, playerName);
+    setLobbyBusy(false);
+    if (!res.ok) {
+      setLobbyError(res.error || 'Could not join room.');
+    } else if (res.state) {
+      setRoom(res.state);
+      soundEngine.setMusicMode('lobby');
+    }
+  };
+
+  const handleLeaveRoom = () => {
+    clearActiveSession();
+    setReconnectSession(null);
+    setLoadingState(null);
+    clientRef.current?.leaveRoom();
+    voiceRef.current?.stop();
+    activeVerseRef.current = null;
+    setActiveVerse(null);
+    setRoom(null);
+    setShowMultiplayer(false);
+    prevPhaseRef.current = 'menu';
+    prevSeedRef.current = -1;
+    sceneRef.current?.exitPointerLock();
+    sceneRef.current?.setupMenuHallway();
+    soundEngine.setMusicMode('menu');
+  };
+
+  const handleReconnectMatch = async () => {
+    if (!reconnectSession || !clientRef.current) return;
+    setReconnectBusy(true);
+    prevPhaseRef.current = 'reconnecting';
+    prevSeedRef.current = -1;
+    setLoadingState({
+      active: true,
+      theme: reconnectSession.theme,
+      progress: 5,
+      stage: 'Reconnecting to ongoing match...',
+      isReconnect: true,
+    });
+    const res = await clientRef.current.reconnectRoom(reconnectSession.roomCode);
+    setReconnectBusy(false);
+    if (!res.ok) {
+      clearActiveSession();
+      setReconnectSession(null);
+      setLoadingState(null);
+      prevPhaseRef.current = 'menu';
+      showBanner(res.error || 'Match has already ended.');
+    }
+  };
+
+  const handleAbandonReconnect = () => {
+    if (!reconnectSession) return;
+    clientRef.current?.abandonSession(reconnectSession.roomCode);
+    clearActiveSession();
+    setReconnectSession(null);
+  };
+
+  const handleStartGame = (theme?: LocationTheme) => {
+    clientRef.current?.startGame(theme);
+  };
+
+  const handleReturnLobby = () => {
+    clientRef.current?.returnLobby();
+  };
+
+  const isPlaying = room?.phase === 'playing' || room?.phase === 'loading';
+  const isEnded = room?.phase === 'ended';
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#050507]">
+      {/* 3D WebGL Canvas Mount */}
+      <div
+        ref={mountRef}
+        className={`absolute inset-0 w-full h-full ${isPlaying ? '' : 'pointer-events-none'}`}
+      />
+
+      {/* Subtle atmospheric vignette on menus */}
+      {!isPlaying && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 45%, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.72) 75%, rgba(0,0,0,0.92) 100%)',
+          }}
+        />
+      )}
+
+      {/* Main Menu */}
+      {!isPlaying && !isEnded && !showMultiplayer && (
+        <MainMenu
+          playerName={playerName}
+          onlineCount={onlineCount}
+          connected={connected}
+          onChangeName={setPlayerName}
+          onPlay={() => {
+            soundEngine.setMusicMode('menu');
+            if (isMobile) void requestLandscapeFullscreen();
+            setShowMultiplayer(true);
+          }}
+          onOpenSettings={() => {
+            soundEngine.setMusicMode('menu');
+            setShowSettings(true);
+          }}
+          onOpenLeaderboard={() => setShowLeaderboard(true)}
+          muted={settings.muted}
+          onToggleMute={() => setSettings((s) => ({ ...s, muted: !s.muted }))}
+        />
+      )}
+
+      {/* Global Leaderboard Modal (Score & Time Finished only) */}
+      {showLeaderboard && (
+        <LeaderboardModal
+          apiBaseUrl={SERVER_URL}
+          onClose={() => setShowLeaderboard(false)}
+        />
+      )}
+
+      {/* Multiplayer Create/Join/Lobby */}
+      {showMultiplayer && !isPlaying && !isEnded && (
+        <LobbyModal
+          room={room}
+          localId={localId}
+          connected={connected}
+          onlineCount={onlineCount}
+          busy={lobbyBusy}
+          error={lobbyError}
+          onFindMatch={handleFindMatch}
+          onCreateRoom={() => handleCreateRoom(false)}
+          onQuickPlay={(theme, role) => handleCreateRoom(true, theme, role)}
+          onJoinRoom={handleJoinRoom}
+          onSelectRole={handleSelectRole}
+          onLeaveRoom={handleLeaveRoom}
+          onStartGame={handleStartGame}
+          onBackToMenu={() => {
+            setShowMultiplayer(false);
+            setLobbyError(null);
+          }}
+        />
+      )}
+
+      {/* Settings Modal */}
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onChange={setSettings}
+          onBack={() => setShowSettings(false)}
+        />
+      )}
+
+      {/* In-Game HUD (hidden while Loading Screen is compiling shaders!) */}
+      {(isPlaying || (isEnded && !showGameOverDelayed)) && !loadingState?.active && room && localId && (
+        <GameHUD
+          room={room}
+          localId={localId}
+          map={currentMap}
+          vitals={vitals}
+          prompt={prompt}
+          flashlightOn={flashlightOn}
+          isPointerLocked={isPointerLocked}
+          bannerMessage={bannerMessage}
+          isMobile={isMobile}
+          activeVerse={activeVerse}
+          verseMatchedCount={verseMatchedCount}
+          verseMismatch={verseMismatch}
+          lastHeardWord={lastHeardWord}
+          micStatus={micStatus}
+          micLevel={micLevel}
+          onEnableMic={() => voiceRef.current?.start()}
+          onRequestLock={() => sceneRef.current?.requestPointerLock()}
+          onJoystickMove={(x, y) => sceneRef.current?.setJoystickInput(x, y)}
+          onLookDelta={(dx, dy) => sceneRef.current?.addLookDelta(dx, dy)}
+          onQuickLookBack={() => sceneRef.current?.quickLookBack()}
+          onToggleMobileRun={(r) => sceneRef.current?.setMobileRunning(r)}
+          onToggleMobileCrouch={(c) => sceneRef.current?.setMobileCrouching(c)}
+          onInteract={() => clientRef.current?.interact()}
+          onUseSkill={() => clientRef.current?.useSkill()}
+          onToggleFlashlight={() => sceneRef.current?.toggleFlashlight()}
+          onRechargeBattery={() => sceneRef.current?.rechargeBattery()}
+          onCycleSpectator={() => sceneRef.current?.cycleSpectator()}
+          onOpenSettings={() => setShowSettings(true)}
+          onQuitGame={handleLeaveRoom}
+          ambientScareFlash={ambientScareFlash}
+          bonkFlash={bonkFlash}
+        />
+      )}
+
+      {/* Pre-Match & Reconnect Loading Screen */}
+      {loadingState?.active && (
+        <LoadingOverlay
+          theme={loadingState.theme}
+          progress={loadingState.progress}
+          stage={loadingState.stage}
+          isReconnect={loadingState.isReconnect}
+        />
+      )}
+
+      {/* Reconnect or Quit Modal on Browser Refresh during Active Match */}
+      {reconnectSession && !isPlaying && !loadingState?.active && (
+        <ReconnectModal
+          session={reconnectSession}
+          busy={reconnectBusy}
+          onReconnect={handleReconnectMatch}
+          onQuit={handleAbandonReconnect}
+        />
+      )}
+
+      {/* Game Over Screen */}
+      {isEnded && showGameOverDelayed && room && localId && (
+        <GameOverModal
+          room={room}
+          localId={localId}
+          onPlayAgain={() => handleStartGame()}
+          onReturnToLobby={handleReturnLobby}
+        />
+      )}
+
+      {/* Mandatory Landscape Lock Overlay for Mobile Devices */}
+      {isMobile && isPortrait && (
+        <RotateDeviceOverlay onRequestFullscreen={requestLandscapeFullscreen} />
+      )}
+    </div>
+  );
+};
+
+export default App;

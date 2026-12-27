@@ -1,0 +1,2019 @@
+import { BotAIController } from './BotAI.js';
+import {
+  CELL_SIZE,
+  generateMap,
+  gridToWorld,
+  hasLineOfSight,
+  isWalkable,
+} from './mapGenerator.js';
+import { findGridPath, GridPoint } from './pathfinding.js';
+import { ROLE_ORDER, SURVIVOR_ROLES } from './roles.js';
+import {
+  ChairData,
+  CreatureState,
+  DoorData,
+  ExitGateData,
+  GameEventPayload,
+  GeneratedMap,
+  HidingSpotData,
+  LocationTheme,
+  MatchOutcome,
+  PalletData,
+  PlayerInputPayload,
+  PlayerState,
+  RoomPhase,
+  RoomStatePayload,
+  ShrineData,
+  SurvivorRole,
+  TrapData,
+} from './types.js';
+
+export interface GameEngineCallbacks {
+  onBroadcastState: (state: RoomStatePayload) => void;
+  onEmitEvent: (event: GameEventPayload) => void;
+  onMatchFinished?: (players: PlayerState[], finishedSeconds: number) => void;
+}
+
+const THEMES: LocationTheme[] = ['hospital', 'school', 'underground', 'amusement_park'];
+const BOT_NAMES: Record<SurvivorRole, string> = {
+  healer: 'Clara [AI]',
+  decoder: 'Marcus [AI]',
+  rescuer: 'Vance [AI]',
+  support: 'Elena [AI]',
+};
+
+export class GameEngine {
+  public code: string;
+  public phase: RoomPhase = 'lobby';
+  public outcome: MatchOutcome = null;
+  public theme: LocationTheme = 'hospital';
+  public mapSeed: number = Math.floor(Math.random() * 1_000_000);
+  public map: GeneratedMap;
+  public roundDuration = 300; // 5 minutes
+  public timeRemaining = 300;
+  public powerOutage = false;
+  public shrinesCompleted = 0;
+  public gatesPowered = false;
+
+  public players = new Map<string, PlayerState>();
+  public creature: CreatureState;
+  public doors: DoorData[] = [];
+  public hidingSpots: HidingSpotData[] = [];
+  public shrines: ShrineData[] = [];
+  public pallets: PalletData[] = [];
+  public chairs: ChairData[] = [];
+  public exitGates: ExitGateData[] = [];
+  public traps: TrapData[] = [];
+
+  private callbacks: GameEngineCallbacks;
+  private tickInterval: ReturnType<typeof setInterval> | null = null;
+  private lastTickTime = Date.now();
+
+  // Synchronized Loading Gate (wait until ALL humans finish loading before starting!)
+  private loadedHumans = new Set<string>();
+  private loadingFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Smarter Enemy AI tracking (intercept prediction & shrine progress memory)
+  private lastShrineProgress = new Map<string, number>();
+  private lastTargetPos = new Map<string, { x: number; z: number }>();
+
+  // Reconnect session persistence (90s grace period on browser refresh during active matches!)
+  private tokenToPlayerId = new Map<string, string>();
+  private playerIdToToken = new Map<string, string>();
+  private disconnectGrace = new Map<string, number>();
+
+  // Channeling actions (shrine, gate, rescue, revive)
+  private activeChannels = new Map<
+    string,
+    { kind: 'shrine' | 'gate' | 'rescue' | 'revive'; targetId: string; startX: number; startZ: number }
+  >();
+  private botAI = new BotAIController();
+
+  // AI Entity internal state + A* pathfinding
+  private entityPath: GridPoint[] = [];
+  private entityRepathTimer = 0;
+  private targetPos: { x: number; z: number } | null = null;
+  private breakingPalletId: string | null = null;
+  private breakingPalletTimer = 0;
+  private behaviorTimer = 0;
+  private chaseDuration = 0;
+  private timeSinceLastSeen = 0;
+  private lastSeenPos: { x: number; z: number } | null = null;
+  private checkedSpots = new Set<string>();
+  private eventCooldown = 18;
+  private powerOutageTimer = 0;
+  private footstepSoundTimer = 0;
+  private vocalSoundTimer = 5;
+  private mimicCooldown = 16;
+  private mimicLureTimer = 3.5;
+  private witnessedHidingSpotId: string | null = null;
+  private lockerAmbushTimer = 0;
+  private sightCheckTimer = 0;
+  private matchElapsed = 0;
+  private entityIdleHuntTimer = 0;
+  private shrineLastScouted = new Map<string, number>();
+  private guardingShrineTimer = 0;
+  private guardedShrineId: string | null = null;
+
+  constructor(code: string, callbacks: GameEngineCallbacks) {
+    this.code = code;
+    this.callbacks = callbacks;
+    this.map = generateMap(this.mapSeed, this.theme);
+    this.syncMapData();
+    this.creature = this.createInitialCreature();
+  }
+
+  public dispose(): void {
+    this.stopLoop();
+  }
+
+  public getHumanCount(): number {
+    let count = 0;
+    for (const p of this.players.values()) {
+      if (!p.isBot) count++;
+    }
+    return count;
+  }
+
+  private syncMapData(): void {
+    this.doors = structuredClone(this.map.doors);
+    this.hidingSpots = structuredClone(this.map.hidingSpots);
+    this.shrines = structuredClone(this.map.shrines);
+    this.pallets = structuredClone(this.map.pallets);
+    this.chairs = structuredClone(this.map.chairs);
+    this.exitGates = structuredClone(this.map.exitGates);
+    this.traps = structuredClone(this.map.traps);
+  }
+
+  private createInitialCreature(): CreatureState {
+    return {
+      x: this.map.creatureSpawn.x,
+      z: this.map.creatureSpawn.z,
+      yaw: 0,
+      behavior: 'patrol',
+      mimicMode: 'none',
+      targetPlayerId: null,
+      speed: 3.7,
+      alertLevel: 0,
+      stunTimer: 0,
+      attackCooldown: 0,
+      revealTimer: 0,
+    };
+  }
+
+  private pickUnclaimedRole(): SurvivorRole {
+    const used = new Set<SurvivorRole>();
+    for (const p of this.players.values()) {
+      used.add(p.role);
+    }
+    for (const r of ROLE_ORDER) {
+      if (!used.has(r)) return r;
+    }
+    return ROLE_ORDER[this.players.size % ROLE_ORDER.length];
+  }
+
+  public addPlayer(id: string, name: string, playerToken?: string): PlayerState {
+    const isHost = this.getHumanCount() === 0;
+    const idx = this.players.size;
+    const spawn = this.map.playerSpawns[idx % this.map.playerSpawns.length];
+    const role = this.pickUnclaimedRole();
+    const roleDef = SURVIVOR_ROLES[role];
+
+    const player: PlayerState = {
+      id,
+      name: name.trim().slice(0, 20) || 'Survivor',
+      isBot: false,
+      role,
+      x: spawn.x,
+      y: 1.65,
+      z: spawn.z,
+      yaw: 0,
+      pitch: 0,
+      hearts: 1.0,
+      maxHearts: 1.0,
+      downedTimer: 0,
+      chairId: null,
+      chairTimer: 0,
+      chairCount: 0,
+      skillCooldown: 0,
+      hitBoostTimer: 0,
+      dazedTimer: 0,
+      speedBoostTimer: 0,
+      decodeBoostTimer: 0,
+      disconnected: false,
+      actionLabel: null,
+      actionProgress: 0,
+      isRunning: false,
+      isCrouching: false,
+      flashlightOn: true,
+      isHiding: false,
+      hidingSpotId: null,
+      status: this.phase === 'playing' ? 'eliminated' : 'alive',
+      score: 0,
+      isHost,
+      color: roleDef.color,
+    };
+
+    this.players.set(id, player);
+    if (playerToken) {
+      this.tokenToPlayerId.set(playerToken, id);
+      this.playerIdToToken.set(id, playerToken);
+    }
+    this.broadcastState();
+    return player;
+  }
+
+  /** Marks a human player as temporarily disconnected during an active match (90s reconnect grace!) */
+  public markDisconnected(id: string): boolean {
+    const p = this.players.get(id);
+    if (!p || p.isBot) return this.getHumanCount() === 0;
+
+    if (this.phase !== 'playing' && this.phase !== 'loading') {
+      return this.removePlayer(id);
+    }
+
+    p.disconnected = true;
+    p.isRunning = false;
+    this.disconnectGrace.set(id, 90);
+    if (this.phase === 'loading') {
+      this.checkAllClientsReady();
+    }
+    this.broadcastState();
+    return false; // Keep room alive during 90s reconnect window!
+  }
+
+  public getSessionInfo(playerToken: string): {
+    active: boolean;
+    roomCode: string;
+    theme: LocationTheme;
+    role: SurvivorRole;
+    timeRemaining: number;
+  } | null {
+    if (this.phase !== 'playing' && this.phase !== 'loading') return null;
+    const pid = this.tokenToPlayerId.get(playerToken);
+    if (!pid) return null;
+    const p = this.players.get(pid);
+    if (!p) return null;
+    return {
+      active: true,
+      roomCode: this.code,
+      theme: this.theme,
+      role: p.role,
+      timeRemaining: Math.round(this.timeRemaining),
+    };
+  }
+
+  /** Rebinds a refreshed client's new socket.id onto their exact ongoing PlayerState! */
+  public reconnectPlayer(playerToken: string, newSocketId: string): PlayerState | null {
+    if (this.phase !== 'playing' && this.phase !== 'loading') return null;
+    const oldId = this.tokenToPlayerId.get(playerToken);
+    if (!oldId) return null;
+    const p = this.players.get(oldId);
+    if (!p) return null;
+
+    if (oldId !== newSocketId) {
+      this.players.delete(oldId);
+      p.id = newSocketId;
+      this.players.set(newSocketId, p);
+      this.tokenToPlayerId.set(playerToken, newSocketId);
+      this.playerIdToToken.delete(oldId);
+      this.playerIdToToken.set(newSocketId, playerToken);
+
+      // Update any references to oldId in chairs, hidingSpots, activeChannels, creature target
+      for (const ch of this.chairs) {
+        if (ch.occupantId === oldId) ch.occupantId = newSocketId;
+      }
+      for (const spot of this.hidingSpots) {
+        if (spot.occupantId === oldId) spot.occupantId = newSocketId;
+      }
+      if (this.creature.targetPlayerId === oldId) {
+        this.creature.targetPlayerId = newSocketId;
+      }
+      const chan = this.activeChannels.get(oldId);
+      if (chan) {
+        this.activeChannels.delete(oldId);
+        this.activeChannels.set(newSocketId, chan);
+      }
+      this.disconnectGrace.delete(oldId);
+    }
+
+    p.disconnected = false;
+    this.disconnectGrace.delete(newSocketId);
+    this.broadcastState();
+    return p;
+  }
+
+  public abandonByToken(playerToken: string): boolean {
+    const pid = this.tokenToPlayerId.get(playerToken);
+    if (!pid) return this.getHumanCount() === 0;
+    this.tokenToPlayerId.delete(playerToken);
+    this.playerIdToToken.delete(pid);
+    this.disconnectGrace.delete(pid);
+    return this.removePlayer(pid);
+  }
+
+  public selectRole(id: string, role: SurvivorRole): void {
+    if (this.phase !== 'lobby') return;
+    const p = this.players.get(id);
+    if (!p || p.isBot || !SURVIVOR_ROLES[role]) return;
+    p.role = role;
+    p.color = SURVIVOR_ROLES[role].color;
+    this.broadcastState();
+  }
+
+  public removePlayer(id: string): boolean {
+    const p = this.players.get(id);
+    if (!p) return this.getHumanCount() === 0;
+
+    if (p.hidingSpotId) {
+      const spot = this.hidingSpots.find((s) => s.id === p.hidingSpotId);
+      if (spot && spot.occupantId === id) spot.occupantId = null;
+    }
+    if (p.chairId) {
+      const ch = this.chairs.find((c) => c.id === p.chairId);
+      if (ch && ch.occupantId === id) ch.occupantId = null;
+    }
+
+    const wasHost = p.isHost;
+    const tok = this.playerIdToToken.get(id);
+    if (tok) {
+      this.tokenToPlayerId.delete(tok);
+      this.playerIdToToken.delete(id);
+    }
+    this.disconnectGrace.delete(id);
+    this.players.delete(id);
+    this.activeChannels.delete(id);
+
+    const remainingHumans = Array.from(this.players.values()).filter((x) => !x.isBot);
+    if (remainingHumans.length === 0) {
+      this.stopLoop();
+      this.players.clear();
+      return true;
+    }
+
+    if (wasHost) {
+      remainingHumans[0].isHost = true;
+    }
+
+    this.checkRoundEnd();
+    this.broadcastState();
+    return false;
+  }
+
+  private removeAllBots(): void {
+    for (const [id, p] of Array.from(this.players.entries())) {
+      if (p.isBot) {
+        this.players.delete(id);
+        this.activeChannels.delete(id);
+        this.botAI.remove(id);
+      }
+    }
+  }
+
+  /** Automatically fills the room to 4 Survivors using AI Bots assigned to the missing roles! */
+  private fillAiBotsToFour(): void {
+    this.removeAllBots();
+    const humans = Array.from(this.players.values()).filter((p) => !p.isBot);
+    const takenRoles = new Set<SurvivorRole>(humans.map((p) => p.role));
+    const missingRoles = ROLE_ORDER.filter((r) => !takenRoles.has(r));
+
+    let botIndex = 0;
+    while (this.players.size < 4) {
+      const role = missingRoles.shift() ?? ROLE_ORDER[botIndex % ROLE_ORDER.length];
+      const roleDef = SURVIVOR_ROLES[role];
+      const spawn = this.map.playerSpawns[this.players.size % this.map.playerSpawns.length];
+      const botId = `bot_${role}_${botIndex + 1}`;
+      const bot: PlayerState = {
+        id: botId,
+        name: BOT_NAMES[role],
+        isBot: true,
+        role,
+        x: spawn.x,
+        y: 1.65,
+        z: spawn.z,
+        yaw: 0,
+        pitch: 0,
+        hearts: 1.0,
+        maxHearts: 1.0,
+        downedTimer: 0,
+        chairId: null,
+        chairTimer: 0,
+        chairCount: 0,
+        skillCooldown: 0,
+        hitBoostTimer: 0,
+        dazedTimer: 0,
+        speedBoostTimer: 0,
+        decodeBoostTimer: 0,
+        disconnected: false,
+        actionLabel: null,
+        actionProgress: 0,
+        isRunning: false,
+        isCrouching: false,
+        flashlightOn: true,
+        isHiding: false,
+        hidingSpotId: null,
+        status: 'alive',
+        score: 0,
+        isHost: false,
+        color: roleDef.color,
+      };
+      this.players.set(botId, bot);
+      botIndex++;
+    }
+  }
+
+  public startRound(requesterId: string, chosenTheme?: LocationTheme): void {
+    const requester = this.players.get(requesterId);
+    if (!requester || !requester.isHost) return;
+
+    this.theme = chosenTheme || THEMES[Math.floor(Math.random() * THEMES.length)];
+    this.mapSeed = Math.floor(Math.random() * 1_000_000_000);
+    this.map = generateMap(this.mapSeed, this.theme);
+    this.syncMapData();
+
+    // Enter synchronized 'loading' phase — wait until ALL human players are inside!
+    this.stopLoop();
+    if (this.loadingFallbackTimer) {
+      clearTimeout(this.loadingFallbackTimer);
+      this.loadingFallbackTimer = null;
+    }
+    this.phase = 'loading';
+    this.loadedHumans.clear();
+    this.outcome = null;
+    this.timeRemaining = this.roundDuration; // 300s = 5 minutes
+    this.powerOutage = false;
+    this.powerOutageTimer = 0;
+    this.shrinesCompleted = 0;
+    this.gatesPowered = false;
+    this.eventCooldown = 12 + Math.random() * 8;
+    this.checkedSpots.clear();
+    this.activeChannels.clear();
+    this.botAI.clear();
+    this.entityPath = [];
+    this.entityRepathTimer = 0;
+    this.targetPos = null;
+    this.breakingPalletId = null;
+    this.breakingPalletTimer = 0;
+    this.lastSeenPos = null;
+    this.chaseDuration = 0;
+    this.timeSinceLastSeen = 0;
+    this.witnessedHidingSpotId = null;
+    this.lockerAmbushTimer = 0;
+    this.sightCheckTimer = 0;
+    this.matchElapsed = 0;
+    this.entityIdleHuntTimer = 0;
+    this.shrineLastScouted.clear();
+    this.lastShrineProgress.clear();
+    this.lastTargetPos.clear();
+    this.guardingShrineTimer = 0;
+    this.guardedShrineId = null;
+
+    // Auto-fill AI Bots so every match is ALWAYS 4 Survivors vs AI Entity!
+    this.fillAiBotsToFour();
+
+    let idx = 0;
+    for (const p of this.players.values()) {
+      const spawn = this.map.playerSpawns[idx++ % this.map.playerSpawns.length];
+      p.x = spawn.x;
+      p.y = 1.65;
+      p.z = spawn.z;
+      p.yaw = 0;
+      p.pitch = 0;
+      p.hearts = 1.0;
+      p.maxHearts = 1.0;
+      p.downedTimer = 0;
+      p.chairId = null;
+      p.chairTimer = 0;
+      p.chairCount = 0;
+      p.skillCooldown = 0;
+      p.hitBoostTimer = 0;
+      p.dazedTimer = 0;
+      p.speedBoostTimer = 0;
+      p.decodeBoostTimer = 0;
+      p.disconnected = false;
+      p.actionLabel = null;
+      p.actionProgress = 0;
+      p.isRunning = false;
+      p.isCrouching = false;
+      p.flashlightOn = true;
+      p.isHiding = false;
+      p.hidingSpotId = null;
+      p.status = 'alive';
+      p.score = 0;
+      p.color = SURVIVOR_ROLES[p.role].color;
+    }
+
+    this.creature = this.createInitialCreature();
+    this.mimicCooldown = 18;
+    this.mimicLureTimer = 4.0;
+
+    // Safety timeout: if a player's browser stalls, start anyway after 15s
+    this.loadingFallbackTimer = setTimeout(() => {
+      if (this.phase === 'loading') {
+        this.beginActivePlay();
+      }
+    }, 15000);
+
+    this.broadcastState();
+  }
+
+  public markClientReady(id: string): void {
+    if (this.phase !== 'loading') return;
+    const p = this.players.get(id);
+    if (!p || p.isBot) return;
+    this.loadedHumans.add(id);
+    this.checkAllClientsReady();
+    this.broadcastState();
+  }
+
+  private checkAllClientsReady(): void {
+    if (this.phase !== 'loading') return;
+    const connectedHumans = Array.from(this.players.values()).filter(
+      (p) => !p.isBot && !p.disconnected
+    );
+    if (connectedHumans.length === 0) return;
+    const allReady = connectedHumans.every((p) => this.loadedHumans.has(p.id));
+    if (allReady) {
+      this.beginActivePlay();
+    }
+  }
+
+  private beginActivePlay(): void {
+    if (this.phase !== 'loading') return;
+    if (this.loadingFallbackTimer) {
+      clearTimeout(this.loadingFallbackTimer);
+      this.loadingFallbackTimer = null;
+    }
+    this.phase = 'playing';
+    this.startLoop();
+    this.broadcastState();
+  }
+
+  public returnToLobby(requesterId: string): void {
+    const requester = this.players.get(requesterId);
+    if (!requester || !requester.isHost) return;
+    this.stopLoop();
+    this.removeAllBots();
+    this.phase = 'lobby';
+    this.outcome = null;
+    for (const p of this.players.values()) {
+      p.status = 'alive';
+      p.hearts = 1.0;
+      p.downedTimer = 0;
+      p.chairId = null;
+      p.chairTimer = 0;
+      p.chairCount = 0;
+      p.isHiding = false;
+      p.hidingSpotId = null;
+      p.actionLabel = null;
+      p.actionProgress = 0;
+      p.score = 0;
+    }
+    this.broadcastState();
+  }
+
+  public handlePlayerInput(id: string, input: PlayerInputPayload): void {
+    if (this.phase !== 'playing') return;
+    const p = this.players.get(id);
+    if (!p || p.isBot || (p.status !== 'alive' && p.status !== 'downed')) return;
+
+    p.yaw = input.yaw;
+    p.pitch = input.pitch;
+    p.flashlightOn = p.status === 'alive' ? input.flashlightOn : false;
+
+    if (p.isHiding) {
+      p.isRunning = false;
+      p.isCrouching = false;
+      return;
+    }
+
+    const dist = Math.hypot(input.x - p.x, input.z - p.z);
+    const maxStep = p.status === 'downed' ? 0.55 : 2.3;
+    if (dist < maxStep && isWalkable(this.map, input.x, input.z, 0.3, this.doors)) {
+      p.x = input.x;
+      p.y = p.status === 'downed' ? 0.45 : input.y;
+      p.z = input.z;
+    }
+
+    // Only cancel an active channel if the player deliberately walks away (>0.85m from where they started),
+    // preventing brief deceleration drift right after pressing [E] from cancelling rescues/shrines!
+    const chan = this.activeChannels.get(id);
+    if (chan && Math.hypot(p.x - chan.startX, p.z - chan.startZ) > 0.85) {
+      this.activeChannels.delete(id);
+      p.actionLabel = null;
+      p.actionProgress = 0;
+    }
+    p.isCrouching = p.status === 'downed' ? true : Boolean(input.isCrouching);
+    p.isRunning = p.status === 'alive' && !p.isCrouching && input.isRunning && dist > 0.01;
+
+    if (p.status === 'alive' && dist > 0.02) {
+      const noiseRadius = p.isCrouching ? 1.5 : p.isRunning ? 15 : 6.5;
+      this.registerNoise(p.x, p.z, noiseRadius);
+
+      for (const tr of this.traps) {
+        if (!tr.triggered && Math.hypot(tr.x - p.x, tr.z - p.z) < 0.72) {
+          tr.triggered = true;
+          this.registerNoise(tr.x, tr.z, 26);
+          this.emitEvent({
+            id: `evt_${Date.now()}_${Math.random()}`,
+            type: 'trap_triggered',
+            x: tr.x,
+            z: tr.z,
+            message: `${p.name} stepped on a floor trap!`,
+            sound: 'locker_rattle',
+            playerId: p.id,
+            timestamp: Date.now(),
+          });
+        }
+      }
+    }
+
+    // Check if Survivor walks through an OPEN Exit Gate to escape!
+    if (p.status === 'alive' && this.gatesPowered) {
+      for (const gate of this.exitGates) {
+        if (gate.isOpen && Math.hypot(gate.x - p.x, gate.z - p.z) < 2.2) {
+          this.escapePlayer(p);
+          return;
+        }
+      }
+    }
+  }
+
+  public handleInteract(id: string): void {
+    if (this.phase !== 'playing') return;
+    const p = this.players.get(id);
+    if (!p || p.status !== 'alive') return;
+
+    // Exit hiding spot
+    if (p.isHiding) {
+      const spot = this.hidingSpots.find((s) => s.id === p.hidingSpotId);
+      if (spot) {
+        spot.occupantId = null;
+        spot.isOpen = true;
+      }
+      p.isHiding = false;
+      p.hidingSpotId = null;
+      this.broadcastState();
+      return;
+    }
+
+    const existingChan = this.activeChannels.get(id);
+
+    // 1. Rescue a chaired teammate!
+    for (const ch of this.chairs) {
+      if (ch.occupantId && Math.hypot(ch.x - p.x, ch.z - p.z) < 3.4) {
+        // Do NOT reset progress if already rescuing this chair (e.g. holding or double-tapping E / USE)
+        if (existingChan?.kind === 'rescue' && existingChan.targetId === ch.id) {
+          return;
+        }
+        this.activeChannels.set(id, { kind: 'rescue', targetId: ch.id, startX: p.x, startZ: p.z });
+        p.actionLabel = 'Rescuing Teammate';
+        p.actionProgress = 1;
+        this.broadcastState();
+        return;
+      }
+    }
+
+    // 2. Revive a knocked-down (0 heart) teammate!
+    for (const other of this.players.values()) {
+      if (other.id !== p.id && other.status === 'downed' && Math.hypot(other.x - p.x, other.z - p.z) < 3.3) {
+        if (existingChan?.kind === 'revive' && existingChan.targetId === other.id) {
+          return;
+        }
+        this.activeChannels.set(id, { kind: 'revive', targetId: other.id, startX: p.x, startZ: p.z });
+        p.actionLabel = `Reviving ${other.name}`;
+        p.actionProgress = 1;
+        this.broadcastState();
+        return;
+      }
+    }
+
+    // 3. Slam an upright Wooden Pallet to block & stun the Entity!
+    for (const pl of this.pallets) {
+      if (pl.state === 'upright' && Math.hypot(pl.x - p.x, pl.z - p.z) < 2.65) {
+        pl.state = 'dropped';
+        this.registerNoise(pl.x, pl.z, 18);
+        const cDist = Math.hypot(this.creature.x - pl.x, this.creature.z - pl.z);
+        if (cDist < 3.4) {
+          this.stunCreature(3.2, `${p.name} slammed a pallet and STUNNED the Entity!`);
+          p.score += 200;
+        } else {
+          this.emitEvent({
+            id: `evt_${Date.now()}`,
+            type: 'pallet_dropped',
+            x: pl.x,
+            z: pl.z,
+            sound: 'door_slam',
+            timestamp: Date.now(),
+          });
+        }
+        this.broadcastState();
+        return;
+      }
+    }
+
+    // 4. Cleanse a nearby Cursed Shrine!
+    for (const sh of this.shrines) {
+      if (!sh.completed && Math.hypot(sh.x - p.x, sh.z - p.z) < 3.3) {
+        if (existingChan?.kind === 'shrine' && existingChan.targetId === sh.id) {
+          return;
+        }
+        this.activeChannels.set(id, { kind: 'shrine', targetId: sh.id, startX: p.x, startZ: p.z });
+        p.actionLabel = 'Cleansing Shrine';
+        p.actionProgress = Math.round(sh.progress);
+        this.broadcastState();
+        return;
+      }
+    }
+
+    // 5. Unlock a powered Exit Gate!
+    if (this.gatesPowered) {
+      for (const gate of this.exitGates) {
+        if (!gate.isOpen && Math.hypot(gate.x - p.x, gate.z - p.z) < 3.6) {
+          if (existingChan?.kind === 'gate' && existingChan.targetId === gate.id) {
+            return;
+          }
+          this.activeChannels.set(id, { kind: 'gate', targetId: gate.id, startX: p.x, startZ: p.z });
+          p.actionLabel = `Unlocking ${gate.label}`;
+          p.actionProgress = Math.round(gate.unlockProgress);
+          this.broadcastState();
+          return;
+        }
+      }
+    }
+
+    // 6. Open / Close Doors
+    if (this.tryToggleDoor(p)) return;
+
+    // 7. Open / Hide in Locker, Cabinet, or Table
+    let closestSpot: HidingSpotData | null = null;
+    let closestSpotDist = 2.5;
+    for (const spot of this.hidingSpots) {
+      if (spot.occupantId) continue;
+      const d = Math.hypot(spot.x - p.x, spot.z - p.z);
+      if (d < closestSpotDist) {
+        closestSpotDist = d;
+        closestSpot = spot;
+      }
+    }
+    if (closestSpot) {
+      if ((closestSpot.type === 'locker' || closestSpot.type === 'cabinet') && !closestSpot.isOpen) {
+        closestSpot.isOpen = true;
+        this.emitEvent({
+          id: `evt_${Date.now()}`,
+          type: 'door_toggle',
+          x: closestSpot.x,
+          z: closestSpot.z,
+          sound: closestSpot.type === 'locker' ? 'locker_close' : 'door_open',
+          timestamp: Date.now(),
+        });
+        this.broadcastState();
+        return;
+      }
+
+      closestSpot.occupantId = p.id;
+      closestSpot.isOpen = false;
+      p.isHiding = true;
+      p.hidingSpotId = closestSpot.id;
+      p.isRunning = false;
+      p.flashlightOn = false;
+
+      const cDist = Math.hypot(closestSpot.x - this.creature.x, closestSpot.z - this.creature.z);
+      const saw =
+        this.creature.behavior !== 'retreat' &&
+        this.creature.stunTimer <= 0 &&
+        ((cDist < 19 &&
+          hasLineOfSight(this.map, this.creature.x, this.creature.z, closestSpot.x, closestSpot.z, this.doors)) ||
+          cDist < 7.5);
+      if (saw) {
+        this.witnessedHidingSpotId = closestSpot.id;
+        this.lockerAmbushTimer = 0;
+        this.creature.mimicMode = 'none';
+        this.creature.behavior = 'investigate';
+        this.targetPos = { x: closestSpot.x, z: closestSpot.z };
+      }
+
+      this.emitEvent({
+        id: `evt_${Date.now()}`,
+        type: 'door_toggle',
+        x: closestSpot.x,
+        z: closestSpot.z,
+        sound: closestSpot.type === 'locker' ? 'locker_close' : 'hiding_enter',
+        timestamp: Date.now(),
+      });
+      this.broadcastState();
+    }
+  }
+
+  private tryToggleDoor(p: PlayerState): boolean {
+    let closestDoor: DoorData | null = null;
+    let bestD = 2.6;
+    for (const d of this.doors) {
+      const dc = gridToWorld(d.gx, d.gz);
+      const dist = Math.hypot(dc.x - p.x, dc.z - p.z);
+      if (dist < bestD) {
+        bestD = dist;
+        closestDoor = d;
+      }
+    }
+    if (!closestDoor) return false;
+    this.toggleSpecificDoor(p, closestDoor);
+    return true;
+  }
+
+  private toggleSpecificDoor(p: PlayerState, door: DoorData): void {
+    door.isOpen = !door.isOpen;
+    const dc = gridToWorld(door.gx, door.gz);
+    this.registerNoise(dc.x, dc.z, p.isCrouching ? 3 : 11);
+    this.emitEvent({
+      id: `evt_${Date.now()}`,
+      type: 'door_toggle',
+      x: dc.x,
+      z: dc.z,
+      sound: door.isOpen ? 'door_open' : 'door_close',
+      timestamp: Date.now(),
+    });
+    this.broadcastState();
+  }
+
+  /** Active Role Skill ([Q]) for the 4 focused roles */
+  public handleUseSkill(id: string): void {
+    if (this.phase !== 'playing') return;
+    const p = this.players.get(id);
+    if (!p || p.status !== 'alive' || p.isHiding || p.skillCooldown > 0) return;
+
+    const roleDef = SURVIVOR_ROLES[p.role];
+    p.skillCooldown = roleDef.skillCooldown;
+
+    if (p.role === 'healer') {
+      // Sanctuary Mend: heals +0.5 Heart (half heart) to self AND nearby teammates within 14m!
+      let healedNames: string[] = [];
+      for (const ally of this.players.values()) {
+        if (ally.status !== 'alive') continue;
+        const d = Math.hypot(ally.x - p.x, ally.z - p.z);
+        if (d <= 14.0 && ally.hearts < ally.maxHearts) {
+          ally.hearts = Math.min(ally.maxHearts, Math.round((ally.hearts + 0.5) * 10) / 10);
+          healedNames.push(ally.name);
+        }
+      }
+      p.score += healedNames.length > 0 ? 150 * healedNames.length : 50;
+      this.emitEvent({
+        id: `evt_${Date.now()}`,
+        type: 'skill_used',
+        x: p.x,
+        z: p.z,
+        vfx: 'heal',
+        message:
+          healedNames.length > 0
+            ? `${p.name} used Sanctuary Mend (+½ Heart to ${healedNames.join(', ')})!`
+            : `${p.name} cast Sanctuary Mend (Everyone is full heart)!`,
+        sound: 'holy_repel',
+        timestamp: Date.now(),
+      });
+    } else if (p.role === 'decoder') {
+      // Sacred Focus: +18% surge to nearest Shrine & +40% decode speed for 7s (NO Entity reveal — reveal is bonk-only!)
+      p.decodeBoostTimer = 7.0;
+      let bestShrine: ShrineData | null = null;
+      let bestD = Infinity;
+      for (const sh of this.shrines) {
+        if (sh.completed) continue;
+        const d = Math.hypot(sh.x - p.x, sh.z - p.z);
+        if (d < bestD) {
+          bestD = d;
+          bestShrine = sh;
+        }
+      }
+      if (bestShrine) {
+        this.advanceShrine(bestShrine, 18, p);
+      }
+      this.emitEvent({
+        id: `evt_${Date.now()}`,
+        type: 'skill_used',
+        x: bestShrine?.x ?? p.x,
+        z: bestShrine?.z ?? p.z,
+        vfx: 'decode',
+        message: `${p.name} activated Sacred Focus (+18% Shrine & faster decode)!`,
+        sound: 'pickup_key',
+        timestamp: Date.now(),
+      });
+    } else if (p.role === 'rescuer') {
+      // Holy Intervention: blinding prayer pulse (11m) stuns Entity for 2.6s!
+      const dist = Math.hypot(this.creature.x - p.x, this.creature.z - p.z);
+      if (dist <= 11.5) {
+        this.stunCreature(2.6, `${p.name} unleashed Holy Intervention — Entity stunned!`);
+        p.score += 180;
+      } else {
+        this.emitEvent({
+          id: `evt_${Date.now()}`,
+          type: 'skill_used',
+          x: p.x,
+          z: p.z,
+          vfx: 'stun',
+          message: `${p.name} fired Holy Intervention (Entity out of range!)`,
+          sound: 'holy_repel',
+          timestamp: Date.now(),
+        });
+      }
+    } else if (p.role === 'support') {
+      // Wind of Grace: grants +32% movement speed for 6s to self AND all teammates within 16m!
+      let boosted = 0;
+      for (const ally of this.players.values()) {
+        if (ally.status !== 'alive') continue;
+        if (Math.hypot(ally.x - p.x, ally.z - p.z) <= 16.0) {
+          ally.speedBoostTimer = Math.max(ally.speedBoostTimer, 6.0);
+          boosted++;
+        }
+      }
+      p.score += 120;
+      this.emitEvent({
+        id: `evt_${Date.now()}`,
+        type: 'skill_used',
+        x: p.x,
+        z: p.z,
+        vfx: 'speed',
+        message: `${p.name} cast Wind of Grace (+32% Speed to ${boosted} survivor${boosted === 1 ? '' : 's'})!`,
+        sound: 'holy_repel',
+        timestamp: Date.now(),
+      });
+    }
+
+    this.broadcastState();
+  }
+
+  /** Reciting a Bible verse aloud: surges Shrine progress (+35%) AND repels approaching Entity! */
+  public handleRepelCreature(id: string): void {
+    if (this.phase !== 'playing') return;
+    const p = this.players.get(id);
+    if (!p || p.status !== 'alive') return;
+
+    const nearShrine = this.shrines.find(
+      (sh) => !sh.completed && Math.hypot(sh.x - p.x, sh.z - p.z) < 3.5
+    );
+    if (nearShrine) {
+      this.advanceShrine(nearShrine, 22, p);
+    }
+
+    const dist = Math.hypot(p.x - this.creature.x, p.z - this.creature.z);
+    if (dist <= 22) {
+      this.creature.behavior = 'retreat';
+      this.creature.mimicMode = 'none';
+      this.creature.targetPlayerId = null;
+      this.creature.speed = 5.6;
+      this.behaviorTimer = 7.5;
+      this.witnessedHidingSpotId = null;
+      this.targetPos = this.pickFarthestWalkablePoint(p.x, p.z);
+      p.score += 150;
+      this.emitEvent({
+        id: `evt_${Date.now()}`,
+        type: 'creature_repelled',
+        x: this.creature.x,
+        z: this.creature.z,
+        vfx: 'stun',
+        message: `${p.name} spoke the Scripture! The Entity recoils!`,
+        sound: 'holy_repel',
+        playerId: p.id,
+        timestamp: Date.now(),
+      });
+    }
+    this.broadcastState();
+  }
+
+  private stunCreature(seconds: number, message: string): void {
+    this.creature.behavior = 'stunned';
+    this.creature.mimicMode = 'none';
+    this.creature.stunTimer = Math.max(this.creature.stunTimer, seconds);
+    this.creature.targetPlayerId = null;
+    this.witnessedHidingSpotId = null;
+    this.breakingPalletId = null;
+    this.emitEvent({
+      id: `evt_${Date.now()}`,
+      type: 'pallet_stun',
+      x: this.creature.x,
+      z: this.creature.z,
+      vfx: 'stun',
+      message,
+      sound: 'holy_repel',
+      timestamp: Date.now(),
+    });
+  }
+
+  private advanceShrine(sh: ShrineData, amount: number, p: PlayerState): void {
+    if (sh.completed) return;
+    sh.progress = Math.min(100, sh.progress + amount);
+    p.actionProgress = Math.round(sh.progress);
+    if (sh.progress >= 100) {
+      sh.completed = true;
+      this.shrinesCompleted += 1;
+      p.score += 300;
+      this.activeChannels.delete(p.id);
+      p.actionLabel = null;
+      p.actionProgress = 0;
+
+      if (this.shrinesCompleted >= this.map.shrinesRequired && !this.gatesPowered) {
+        this.gatesPowered = true;
+        this.emitEvent({
+          id: `evt_${Date.now()}`,
+          type: 'gates_powered',
+          x: sh.x,
+          z: sh.z,
+          message: 'ALL 5 SHRINES CLEANSED! UNLOCK EXIT GATE A OR B!',
+          sound: 'exit_unlocked',
+          timestamp: Date.now(),
+        });
+      } else {
+        this.emitEvent({
+          id: `evt_${Date.now()}`,
+          type: 'shrine_completed',
+          x: sh.x,
+          z: sh.z,
+          vfx: 'decode',
+          message: `Shrine Cleansed! (${this.shrinesCompleted}/${this.map.shrinesRequired})`,
+          sound: 'pickup_key',
+          timestamp: Date.now(),
+        });
+      }
+    }
+  }
+
+  /** 1-Heart Bonk System: 1.0 -> 0.5 (Half Heart), 0.5 -> 0 (Knockdown!) + Reveals Entity for 3s ONLY on bonk! */
+  private bonkSurvivor(p: PlayerState): void {
+    if (p.status !== 'alive') return;
+    this.creature.attackCooldown = 1.95;
+    this.creature.revealTimer = 3.0; // Show Entity location ONLY for 3s when someone gets bonked!
+    this.activeChannels.delete(p.id);
+    p.actionLabel = null;
+    p.actionProgress = 0;
+
+    // Release from hiding if caught inside a locker/cabinet
+    if (p.hidingSpotId) {
+      const spot = this.hidingSpots.find((s) => s.id === p.hidingSpotId);
+      if (spot) {
+        spot.occupantId = null;
+        spot.isOpen = true;
+      }
+      p.hidingSpotId = null;
+      p.isHiding = false;
+    }
+
+    p.hearts = Math.max(0, Math.round((p.hearts - 0.5) * 10) / 10);
+    if (p.hearts > 0) {
+      // 1st bonk: Half Heart (1/2) + rotating crown of daze stars (3.0s) + adrenaline speed burst!
+      p.hitBoostTimer = 2.0;
+      p.dazedTimer = 3.0;
+      this.emitEvent({
+        id: `evt_${Date.now()}`,
+        type: 'player_hit',
+        x: p.x,
+        z: p.z,
+        vfx: 'bonk',
+        message: `${p.name} was bonked! (½ Heart left!)`,
+        sound: 'creature_roar',
+        playerId: p.id,
+        timestamp: Date.now(),
+      });
+    } else {
+      // 2nd bonk: 0 Hearts -> KNOCKDOWN + spinning daze stars!
+      p.status = 'downed';
+      p.downedTimer = 32;
+      p.dazedTimer = 5.0;
+      p.isRunning = false;
+      p.isCrouching = true;
+      p.flashlightOn = false;
+      this.emitEvent({
+        id: `evt_${Date.now()}`,
+        type: 'player_downed',
+        x: p.x,
+        z: p.z,
+        vfx: 'bonk',
+        message: `${p.name} is KNOCKED DOWN! Revive them before the Entity grabs them!`,
+        sound: 'creature_roar',
+        playerId: p.id,
+        timestamp: Date.now(),
+      });
+      this.checkRoundEnd();
+    }
+    this.broadcastState();
+  }
+
+  private chairSurvivor(p: PlayerState): void {
+    this.creature.mimicMode = 'none';
+    this.creature.attackCooldown = 1.6;
+    p.hearts = 0;
+    p.downedTimer = 0;
+    p.chairCount += 1;
+
+    if (p.chairCount >= 3) {
+      p.status = 'eliminated';
+      p.chairId = null;
+      p.chairTimer = 0;
+      this.emitEvent({
+        id: `evt_${Date.now()}`,
+        type: 'player_eliminated',
+        x: p.x,
+        z: p.z,
+        message: `${p.name} was eliminated!`,
+        sound: 'creature_growl', // Do NOT play scream on elimination (only when caught!)
+        playerId: p.id,
+        timestamp: Date.now(),
+      });
+      this.checkRoundEnd();
+      return;
+    }
+
+    let bestChair: ChairData | null = null;
+    let bestD = Infinity;
+    for (const ch of this.chairs) {
+      if (ch.occupantId) continue;
+      const d = Math.hypot(ch.x - p.x, ch.z - p.z);
+      if (d < bestD) {
+        bestD = d;
+        bestChair = ch;
+      }
+    }
+    if (bestChair) {
+      bestChair.occupantId = p.id;
+      p.chairId = bestChair.id;
+      p.x = bestChair.x;
+      p.z = bestChair.z;
+    }
+    p.status = 'chaired';
+    p.chairTimer = p.chairCount === 1 ? 55 : 30; // Paced for a tense 5-minute match!
+    this.emitEvent({
+      id: `evt_${Date.now()}`,
+      type: 'player_chaired',
+      x: p.x,
+      z: p.z,
+      message: `${p.name} was tied to a Blood Chair! Rescue them!`,
+      sound: 'jumpscare',
+      playerId: p.id,
+      timestamp: Date.now(),
+    });
+    this.checkRoundEnd();
+  }
+
+  private escapePlayer(p: PlayerState): void {
+    if (p.status !== 'alive') return;
+    p.status = 'escaped';
+    p.score += 600;
+    this.activeChannels.delete(p.id);
+    p.actionLabel = null;
+    p.actionProgress = 0;
+    this.emitEvent({
+      id: `evt_${Date.now()}`,
+      type: 'player_escaped',
+      x: p.x,
+      z: p.z,
+      message: `${p.name} escaped!`,
+      sound: 'escaped',
+      playerId: p.id,
+      timestamp: Date.now(),
+    });
+    this.checkRoundEnd();
+    this.broadcastState();
+  }
+
+  private registerNoise(x: number, z: number, radius: number): void {
+    if (this.creature.behavior === 'retreat' || this.creature.stunTimer > 0) return;
+    const dist = Math.hypot(x - this.creature.x, z - this.creature.z);
+    if (dist <= radius && this.creature.behavior !== 'chase') {
+      this.targetPos = { x: x + (Math.random() - 0.5) * 1.2, z: z + (Math.random() - 0.5) * 1.2 };
+      this.creature.behavior = 'investigate';
+      this.creature.speed = 4.2;
+      this.creature.alertLevel = Math.min(1, this.creature.alertLevel + 0.4);
+      this.behaviorTimer = 10;
+    }
+  }
+
+  private startLoop(): void {
+    this.stopLoop();
+    this.lastTickTime = Date.now();
+    // 65ms (~15Hz) lean sync tick — pairs with 60 FPS client interpolation for ultra-smooth zero-lag performance!
+    this.tickInterval = setInterval(() => this.tick(), 65);
+  }
+
+  private stopLoop(): void {
+    if (this.tickInterval) {
+      clearInterval(this.tickInterval);
+      this.tickInterval = null;
+    }
+    if (this.loadingFallbackTimer) {
+      clearTimeout(this.loadingFallbackTimer);
+      this.loadingFallbackTimer = null;
+    }
+  }
+
+  private tick(): void {
+    if (this.phase !== 'playing') return;
+    const now = Date.now();
+    const dt = Math.min(0.1, (now - this.lastTickTime) / 1000);
+    this.lastTickTime = now;
+
+    // Round timer & elapsed
+    this.matchElapsed += dt;
+    this.timeRemaining = Math.max(0, this.timeRemaining - dt);
+    if (this.timeRemaining <= 0) {
+      for (const p of this.players.values()) {
+        if (p.status === 'alive' || p.status === 'downed' || p.status === 'chaired') {
+          p.status = 'eliminated';
+        }
+      }
+      this.finishRound();
+      this.broadcastState();
+      return;
+    }
+
+    // Creature cooldowns (Entity location is ONLY revealed for 3s when someone gets bonked!)
+    if (this.creature.attackCooldown > 0)
+      this.creature.attackCooldown = Math.max(0, this.creature.attackCooldown - dt);
+    if (this.creature.revealTimer > 0)
+      this.creature.revealTimer = Math.max(0, this.creature.revealTimer - dt);
+    if (this.creature.stunTimer > 0) {
+      this.creature.stunTimer = Math.max(0, this.creature.stunTimer - dt);
+      if (this.creature.stunTimer <= 0 && this.creature.behavior === 'stunned') {
+        this.creature.behavior = 'patrol';
+      }
+    }
+
+    // Expire disconnected human players whose 90s reconnect grace window ran out
+    for (const [pid, secsLeft] of Array.from(this.disconnectGrace.entries())) {
+      const next = secsLeft - dt;
+      if (next <= 0) {
+        this.disconnectGrace.delete(pid);
+        const empty = this.removePlayer(pid);
+        if (empty) return;
+      } else {
+        this.disconnectGrace.set(pid, next);
+      }
+    }
+
+    // Per-player timers, Knockdown timers, Blood Chair timers, AI Bots, and Channeling
+    for (const p of this.players.values()) {
+      if (p.skillCooldown > 0) p.skillCooldown = Math.max(0, p.skillCooldown - dt);
+      if (p.hitBoostTimer > 0) p.hitBoostTimer = Math.max(0, p.hitBoostTimer - dt);
+      if (p.dazedTimer > 0) p.dazedTimer = Math.max(0, p.dazedTimer - dt);
+      if (p.speedBoostTimer > 0) p.speedBoostTimer = Math.max(0, p.speedBoostTimer - dt);
+      if (p.decodeBoostTimer > 0) p.decodeBoostTimer = Math.max(0, p.decodeBoostTimer - dt);
+
+      // Knocked down countdown
+      if (p.status === 'downed') {
+        p.downedTimer = Math.max(0, p.downedTimer - dt);
+        if (p.downedTimer <= 0) {
+          this.chairSurvivor(p);
+          continue;
+        }
+      }
+
+      // Chaired countdown
+      if (p.status === 'chaired') {
+        p.chairTimer = Math.max(0, p.chairTimer - dt);
+        if (p.chairTimer <= 0) {
+          p.status = 'eliminated';
+          if (p.chairId) {
+            const ch = this.chairs.find((c) => c.id === p.chairId);
+            if (ch) ch.occupantId = null;
+            p.chairId = null;
+          }
+          this.emitEvent({
+            id: `evt_${now}_${Math.random()}`,
+            type: 'player_eliminated',
+            x: p.x,
+            z: p.z,
+            message: `${p.name} was eliminated on the Blood Chair!`,
+            sound: 'creature_growl', // Do NOT play scream on elimination!
+            playerId: p.id,
+            timestamp: now,
+          });
+          this.checkRoundEnd();
+        }
+        continue;
+      }
+
+      // Run AI Teammate Brain for Bot Survivors (brief 1.4s match-start beat so you see your squad first!)
+      if (p.isBot && this.matchElapsed >= 1.4 && (p.status === 'alive' || p.status === 'downed')) {
+        this.botAI.update(p, dt, {
+          map: this.map,
+          players: this.players,
+          creature: this.creature,
+          shrines: this.shrines,
+          pallets: this.pallets,
+          chairs: this.chairs,
+          exitGates: this.exitGates,
+          doors: this.doors,
+          gatesPowered: this.gatesPowered,
+          isChanneling: (botId) => this.activeChannels.has(botId),
+          onInteract: (botId) => this.handleInteract(botId),
+          onUseSkill: (botId) => this.handleUseSkill(botId),
+          onEscape: (bot) => this.escapePlayer(bot),
+          onToggleDoor: (bot, door) => this.toggleSpecificDoor(bot, door),
+        });
+      }
+
+      // Channeling progress
+      const chan = this.activeChannels.get(p.id);
+      if (chan && p.status === 'alive') {
+        const roleDef = SURVIVOR_ROLES[p.role];
+        const decodeBoost = p.decodeBoostTimer > 0 ? 1.4 : 1.0;
+
+        if (chan.kind === 'shrine') {
+          const sh = this.shrines.find((s) => s.id === chan.targetId);
+          if (!sh || sh.completed || Math.hypot(sh.x - p.x, sh.z - p.z) > 3.8) {
+            this.activeChannels.delete(p.id);
+            p.actionLabel = null;
+            p.actionProgress = 0;
+          } else {
+            // Slower 5-minute horror pacing: ~24s base, ~17.5s for Decoder!
+            this.advanceShrine(sh, 4.2 * roleDef.decodeSpeedMult * decodeBoost * dt, p);
+          }
+        } else if (chan.kind === 'gate') {
+          const gate = this.exitGates.find((g) => g.id === chan.targetId);
+          if (!gate || gate.isOpen || Math.hypot(gate.x - p.x, gate.z - p.z) > 4.0) {
+            this.activeChannels.delete(p.id);
+            p.actionLabel = null;
+            p.actionProgress = 0;
+          } else {
+            gate.unlockProgress = Math.min(
+              100,
+              gate.unlockProgress + 7.5 * roleDef.decodeSpeedMult * dt
+            );
+            p.actionProgress = Math.round(gate.unlockProgress);
+            if (gate.unlockProgress >= 100) {
+              gate.isOpen = true;
+              this.activeChannels.delete(p.id);
+              p.actionLabel = null;
+              p.actionProgress = 0;
+              this.emitEvent({
+                id: `evt_${now}`,
+                type: 'gate_opened',
+                x: gate.x,
+                z: gate.z,
+                message: `${gate.label} IS OPEN! ESCAPE NOW!`,
+                sound: 'exit_unlocked',
+                timestamp: now,
+              });
+            }
+          }
+        } else if (chan.kind === 'rescue') {
+          const ch = this.chairs.find((c) => c.id === chan.targetId);
+          const victim = ch?.occupantId ? this.players.get(ch.occupantId) : null;
+          if (
+            !ch ||
+            !victim ||
+            victim.status !== 'chaired' ||
+            Math.hypot(ch.x - p.x, ch.z - p.z) > 3.9
+          ) {
+            this.activeChannels.delete(p.id);
+            p.actionLabel = null;
+            p.actionProgress = 0;
+          } else {
+            p.actionProgress = Math.min(100, p.actionProgress + 68 * roleDef.rescueSpeedMult * dt);
+            if (p.actionProgress >= 100) {
+              ch.occupantId = null;
+              victim.chairId = null;
+              victim.status = 'alive';
+              victim.hearts = 0.5;
+              victim.hitBoostTimer = p.role === 'rescuer' ? 2.6 : 2.0;
+              p.score += 250;
+              this.activeChannels.delete(p.id);
+              p.actionLabel = null;
+              p.actionProgress = 0;
+              this.emitEvent({
+                id: `evt_${now}`,
+                type: 'player_rescued',
+                x: ch.x,
+                z: ch.z,
+                vfx: 'heal',
+                message: `${p.name} rescued ${victim.name} (½ Heart)!`,
+                sound: 'holy_repel',
+                timestamp: now,
+              });
+            }
+          }
+        } else if (chan.kind === 'revive') {
+          const victim = this.players.get(chan.targetId);
+          if (
+            !victim ||
+            victim.status !== 'downed' ||
+            Math.hypot(victim.x - p.x, victim.z - p.z) > 3.9
+          ) {
+            this.activeChannels.delete(p.id);
+            p.actionLabel = null;
+            p.actionProgress = 0;
+          } else {
+            p.actionProgress = Math.min(100, p.actionProgress + 52 * roleDef.reviveSpeedMult * dt);
+            if (p.actionProgress >= 100) {
+              victim.status = 'alive';
+              victim.hearts = 0.5;
+              victim.downedTimer = 0;
+              victim.hitBoostTimer = 2.0;
+              p.score += 200;
+              this.activeChannels.delete(p.id);
+              p.actionLabel = null;
+              p.actionProgress = 0;
+              this.emitEvent({
+                id: `evt_${now}`,
+                type: 'player_revived',
+                x: victim.x,
+                z: victim.z,
+                vfx: 'heal',
+                message: `${p.name} revived ${victim.name} (½ Heart)!`,
+                sound: 'holy_repel',
+                timestamp: now,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Power outage & ambient horror events
+    if (this.powerOutage) {
+      this.powerOutageTimer -= dt;
+      if (this.powerOutageTimer <= 0) {
+        this.powerOutage = false;
+        this.emitEvent({
+          id: `evt_${now}`,
+          type: 'power_restored',
+          message: 'Power restored...',
+          sound: 'power_on',
+          timestamp: now,
+        });
+      }
+    }
+    this.eventCooldown -= dt;
+    if (this.eventCooldown <= 0) {
+      // Richer creepy horror ambiance every 11-18 seconds
+      this.eventCooldown = 11 + Math.random() * 7;
+      if (Math.random() < 0.34 && !this.powerOutage) {
+        this.powerOutage = true;
+        this.powerOutageTimer = 11 + Math.random() * 6;
+        this.emitEvent({
+          id: `evt_${now}`,
+          type: 'power_outage',
+          message: 'POWER OUTAGE — STAY IN THE LIGHT!',
+          sound: 'power_out',
+          timestamp: now,
+        });
+      } else {
+        const scarySounds = ['distant_knock', 'whisper', 'creak', 'phantom_step', 'baby_laugh', 'thunder'];
+        this.emitEvent({
+          id: `evt_${now}`,
+          type: 'scary_sound',
+          x: this.creature.x + (Math.random() - 0.5) * 26,
+          z: this.creature.z + (Math.random() - 0.5) * 26,
+          sound: scarySounds[Math.floor(Math.random() * scarySounds.length)],
+          timestamp: now,
+        });
+      }
+    }
+
+    // Always run autonomous AI Entity
+    this.updateCreatureAI(dt, now);
+    this.broadcastState();
+  }
+
+  private updateCreatureAI(dt: number, now: number): void {
+    if (this.creature.stunTimer > 0) return;
+
+    // Handle active pallet breaking animation
+    if (this.breakingPalletId) {
+      this.breakingPalletTimer -= dt;
+      if (this.breakingPalletTimer <= 0) {
+        const pl = this.pallets.find((x) => x.id === this.breakingPalletId);
+        if (pl && pl.state === 'dropped') {
+          pl.state = 'broken';
+          this.emitEvent({
+            id: `evt_${now}`,
+            type: 'pallet_dropped',
+            x: pl.x,
+            z: pl.z,
+            sound: 'door_slam',
+            timestamp: now,
+          });
+        }
+        this.breakingPalletId = null;
+        this.creature.behavior = 'patrol';
+      }
+      return;
+    }
+
+    // 1. Retreat when repelled by Scripture
+    if (this.creature.behavior === 'retreat') {
+      this.behaviorTimer -= dt;
+      if (this.targetPos) {
+        this.moveCreaturePath(this.targetPos.x, this.targetPos.z, 5.6, dt, now, false);
+      }
+      if (this.behaviorTimer <= 0) {
+        this.creature.behavior = 'patrol';
+        this.creature.speed = 3.7;
+        this.targetPos = this.pickPatrolPoint();
+      }
+      return;
+    }
+
+    // 2. Grab any Knocked-Down (0 Heart) survivor within range and tie to Blood Chair!
+    if (this.creature.attackCooldown <= 0) {
+      for (const p of this.players.values()) {
+        if (p.status !== 'downed') continue;
+        const d = Math.hypot(p.x - this.creature.x, p.z - this.creature.z);
+        if (d < 1.85) {
+          this.chairSurvivor(p);
+          this.targetPos = this.pickPatrolPoint();
+          this.creature.behavior = 'patrol';
+          return;
+        }
+      }
+    }
+
+    // 3. Witnessed locker/cabinet ambush
+    if (this.witnessedHidingSpotId) {
+      const spot = this.hidingSpots.find((s) => s.id === this.witnessedHidingSpotId);
+      if (!spot || !spot.occupantId) {
+        this.witnessedHidingSpotId = null;
+      } else {
+        const d = Math.hypot(spot.x - this.creature.x, spot.z - this.creature.z);
+        if (d > 1.75) {
+          this.moveCreaturePath(spot.x, spot.z, 4.9, dt, now, true);
+          return;
+        }
+        this.lockerAmbushTimer += dt;
+        if (!spot.isOpen) {
+          spot.isOpen = true;
+          this.emitEvent({
+            id: `evt_${now}`,
+            type: 'hiding_checked',
+            x: spot.x,
+            z: spot.z,
+            message: 'IT FOUND YOU INSIDE!',
+            sound: 'locker_rattle',
+            timestamp: now,
+          });
+        }
+        if (this.lockerAmbushTimer >= 0.45 && this.creature.attackCooldown <= 0) {
+          const victim = this.players.get(spot.occupantId);
+          this.witnessedHidingSpotId = null;
+          if (victim) this.bonkSurvivor(victim);
+        }
+        return;
+      }
+    }
+
+    // 4. Find closest visible alive survivor (or downed survivor to carry!)
+    let bestTarget: PlayerState | null = null;
+    let bestDist = Infinity;
+    for (const p of this.players.values()) {
+      if (p.status !== 'alive' && p.status !== 'downed') continue;
+      if (p.isHiding) continue;
+      const d = Math.hypot(p.x - this.creature.x, p.z - this.creature.z);
+      const sightRange = p.status === 'downed' ? 14 : p.flashlightOn ? 20 : 14;
+      const canSee =
+        d < sightRange &&
+        hasLineOfSight(this.map, this.creature.x, this.creature.z, p.x, p.z, this.doors);
+      if ((canSee || d < 4.5) && d < bestDist) {
+        bestDist = d;
+        bestTarget = p;
+      }
+    }
+
+    // Mimic ambush trigger when disguised and survivor gets close
+    if (this.creature.behavior === 'mimic') {
+      this.behaviorTimer -= dt;
+      this.mimicLureTimer -= dt;
+      if (this.mimicLureTimer <= 0) {
+        this.mimicLureTimer = 3.8;
+        const sound =
+          this.creature.mimicMode === 'cat'
+            ? 'mimic_cat'
+            : this.creature.mimicMode === 'dog'
+            ? 'mimic_dog'
+            : 'mimic_human';
+        this.emitEvent({
+          id: `evt_${now}`,
+          type: 'scary_sound',
+          x: this.creature.x,
+          z: this.creature.z,
+          sound,
+          timestamp: now,
+        });
+      }
+      if ((bestTarget && bestDist < 7.2) || this.behaviorTimer <= 0) {
+        this.creature.mimicMode = 'none';
+        if (bestTarget && bestDist < 7.5) {
+          this.creature.behavior = 'chase';
+          this.creature.targetPlayerId = bestTarget.id;
+          this.emitEvent({
+            id: `evt_${now}`,
+            type: 'mimic_reveal',
+            x: this.creature.x,
+            z: this.creature.z,
+            message: 'IT WAS A MIMIC!',
+            sound: 'mimic_reveal',
+            timestamp: now,
+          });
+        } else {
+          this.creature.behavior = 'patrol';
+          this.targetPos = this.pickPatrolPoint();
+        }
+      }
+      return;
+    }
+
+    // Chase sighted survivor with smart velocity intercept prediction!
+    if (bestTarget) {
+      this.entityIdleHuntTimer = 0;
+      if (this.creature.behavior !== 'chase') {
+        this.creature.behavior = 'chase';
+        this.creature.mimicMode = 'none';
+        this.emitEvent({
+          id: `evt_${now}`,
+          type: 'scary_sound',
+          x: this.creature.x,
+          z: this.creature.z,
+          sound: 'creature_roar',
+          timestamp: now,
+        });
+      }
+      this.creature.targetPlayerId = bestTarget.id;
+      this.lastSeenPos = { x: bestTarget.x, z: bestTarget.z };
+      this.timeSinceLastSeen = 0;
+      this.chaseDuration += dt;
+
+      // Predict survivor movement 0.42s ahead to cut corners smartly!
+      const prev = this.lastTargetPos.get(bestTarget.id);
+      let aimX = bestTarget.x;
+      let aimZ = bestTarget.z;
+      if (prev && bestDist > 2.4 && dt > 0.001) {
+        const vx = Math.max(-5, Math.min(5, (bestTarget.x - prev.x) / dt));
+        const vz = Math.max(-5, Math.min(5, (bestTarget.z - prev.z) / dt));
+        const predX = bestTarget.x + vx * 0.42;
+        const predZ = bestTarget.z + vz * 0.42;
+        if (isWalkable(this.map, predX, predZ, 0.35, this.doors)) {
+          aimX = predX;
+          aimZ = predZ;
+        }
+      }
+      this.lastTargetPos.set(bestTarget.id, { x: bestTarget.x, z: bestTarget.z });
+
+      // Slower, tense 5-minute chase pacing (4.65 m/s chase vs 4.25 m/s sprint; slows to 2.1 during blade-wipe!)
+      const chaseSpeed = this.creature.attackCooldown > 0.85 ? 2.1 : 4.65;
+      this.creature.speed = chaseSpeed;
+      this.moveCreaturePath(aimX, aimZ, chaseSpeed, dt, now, true);
+
+      if (bestDist < 1.65 && this.creature.attackCooldown <= 0) {
+        if (bestTarget.status === 'downed') {
+          this.chairSurvivor(bestTarget);
+        } else {
+          this.bonkSurvivor(bestTarget);
+        }
+      }
+      return;
+    }
+
+    // Lost line of sight during chase -> investigate last seen spot AND check nearby hiding spots!
+    if (this.creature.behavior === 'chase') {
+      this.timeSinceLastSeen += dt;
+      if (this.lastSeenPos && this.timeSinceLastSeen < 5.5) {
+        const distLast = Math.hypot(this.lastSeenPos.x - this.creature.x, this.lastSeenPos.z - this.creature.z);
+        if (distLast < 2.2) {
+          const nearbyHidden = this.hidingSpots.find(
+            (s) =>
+              s.occupantId !== null &&
+              Math.hypot(s.x - this.lastSeenPos!.x, s.z - this.lastSeenPos!.z) < 6.0
+          );
+          if (nearbyHidden) {
+            this.witnessedHidingSpotId = nearbyHidden.id;
+            this.lockerAmbushTimer = 0;
+            this.creature.behavior = 'investigate';
+            return;
+          }
+        }
+        this.moveCreaturePath(this.lastSeenPos.x, this.lastSeenPos.z, 3.8, dt, now, true);
+        return;
+      }
+      this.creature.behavior = 'patrol';
+      this.creature.targetPlayerId = null;
+      this.targetPos = this.pickShrineToGuard(now);
+    }
+
+    // Investigate noise
+    if (this.creature.behavior === 'investigate') {
+      this.behaviorTimer -= dt;
+      if (this.targetPos) {
+        const d = Math.hypot(this.targetPos.x - this.creature.x, this.targetPos.z - this.creature.z);
+        if (d < 1.5 || this.behaviorTimer <= 0) {
+          this.creature.behavior = 'patrol';
+          this.targetPos = this.pickShrineToGuard(now);
+        } else {
+          this.moveCreaturePath(this.targetPos.x, this.targetPos.z, 3.65, dt, now, true);
+        }
+      } else {
+        this.creature.behavior = 'patrol';
+      }
+      return;
+    }
+
+    // Smarter Enemy AI: Actively detect actively-decoded shrines, scout & guard Cursed Shrines!
+    this.entityIdleHuntTimer += dt;
+    this.mimicCooldown -= dt;
+    if (this.mimicCooldown <= 0 && Math.random() < 0.035) {
+      this.mimicCooldown = 28 + Math.random() * 14;
+      const modes: ('human' | 'cat' | 'dog')[] = ['human', 'cat', 'dog'];
+      this.creature.mimicMode = modes[Math.floor(Math.random() * modes.length)];
+      this.creature.behavior = 'mimic';
+      this.behaviorTimer = 11;
+      return;
+    }
+
+    // Guard / scan around an arrived Shrine for 2.8s looking for hiding or sneaking survivors!
+    if (this.guardingShrineTimer > 0) {
+      this.guardingShrineTimer -= dt;
+      this.creature.behavior = 'search';
+      this.creature.yaw += dt * 1.35;
+      return;
+    }
+
+    const arrived =
+      !this.targetPos ||
+      Math.hypot(this.targetPos.x - this.creature.x, this.targetPos.z - this.creature.z) < 2.2;
+
+    if (arrived) {
+      if (this.guardedShrineId) {
+        this.shrineLastScouted.set(this.guardedShrineId, now);
+        this.guardingShrineTimer = 2.8;
+        this.guardedShrineId = null;
+        return;
+      }
+      this.targetPos = this.pickShrineToGuard(now);
+    } else if (this.entityIdleHuntTimer > 11) {
+      this.entityIdleHuntTimer = 0;
+      this.targetPos = this.pickShrineToGuard(now);
+    }
+
+    this.creature.speed = 3.15;
+    if (this.targetPos) {
+      this.moveCreaturePath(this.targetPos.x, this.targetPos.z, 3.15, dt, now, true);
+    }
+  }
+
+  /** Chooses the highest-value incomplete Shrine (detecting live progress surges!) or powered Gate to guard! */
+  private pickShrineToGuard(now: number): { x: number; z: number } {
+    if (this.gatesPowered) {
+      this.guardedShrineId = null;
+      const g = this.exitGates[Math.floor(Math.random() * this.exitGates.length)];
+      return { x: g.x, z: g.z };
+    }
+
+    const activeShrines = this.shrines.filter((s) => !s.completed);
+    if (activeShrines.length > 0) {
+      let best = activeShrines[0];
+      let bestScore = -Infinity;
+      for (const sh of activeShrines) {
+        const prevProg = this.lastShrineProgress.get(sh.id) ?? 0;
+        const activelyBeingDecoded = sh.progress - prevProg > 1.5;
+        this.lastShrineProgress.set(sh.id, sh.progress);
+
+        const lastChecked = this.shrineLastScouted.get(sh.id) ?? 0;
+        const staleSec = Math.min(45, (now - lastChecked) / 1000);
+        const progressUrgency =
+          (activelyBeingDecoded ? 42 : 0) + (sh.progress > 0 ? 20 + sh.progress * 0.55 : 0);
+        const distPenalty = Math.hypot(sh.x - this.creature.x, sh.z - this.creature.z) * 0.16;
+        const score = staleSec * 1.4 + progressUrgency - distPenalty + Math.random() * 4;
+        if (score > bestScore) {
+          bestScore = score;
+          best = sh;
+        }
+      }
+      this.guardedShrineId = best.id;
+      return { x: best.x, z: best.z };
+    }
+    this.guardedShrineId = null;
+    return this.pickPatrolPoint();
+  }
+
+  private moveCreaturePath(
+    goalX: number,
+    goalZ: number,
+    speed: number,
+    dt: number,
+    now: number,
+    canBreakPallets: boolean
+  ): void {
+    // Check if a dropped pallet is directly blocking us!
+    if (canBreakPallets) {
+      const blockingPallet = this.pallets.find(
+        (pl) => pl.state === 'dropped' && Math.hypot(pl.x - this.creature.x, pl.z - this.creature.z) < 2.0
+      );
+      if (blockingPallet) {
+        this.breakingPalletId = blockingPallet.id;
+        this.breakingPalletTimer = 1.35;
+        this.creature.behavior = 'break_pallet';
+        return;
+      }
+    }
+
+    this.entityRepathTimer -= dt;
+    if (this.entityRepathTimer <= 0 || this.entityPath.length === 0) {
+      this.entityPath = findGridPath(
+        this.map,
+        this.creature.x,
+        this.creature.z,
+        goalX,
+        goalZ,
+        this.pallets,
+        false,
+        850
+      );
+      this.entityRepathTimer = 0.45;
+    }
+
+    while (
+      this.entityPath.length > 0 &&
+      Math.hypot(this.entityPath[0].x - this.creature.x, this.entityPath[0].z - this.creature.z) < 0.7
+    ) {
+      this.entityPath.shift();
+    }
+
+    const wp = this.entityPath[0] ?? { x: goalX, z: goalZ };
+    const dx = wp.x - this.creature.x;
+    const dz = wp.z - this.creature.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.05) return;
+
+    const nx = dx / dist;
+    const nz = dz / dist;
+    const step = Math.min(dist, speed * dt);
+
+    // Entity slams open closed doors in its path
+    for (const d of this.doors) {
+      if (d.isOpen) continue;
+      const dc = gridToWorld(d.gx, d.gz);
+      if (Math.hypot(dc.x - (this.creature.x + nx * 1.2), dc.z - (this.creature.z + nz * 1.2)) < 1.6) {
+        d.isOpen = true;
+        this.emitEvent({
+          id: `evt_${now}`,
+          type: 'door_toggle',
+          x: dc.x,
+          z: dc.z,
+          sound: 'door_slam',
+          timestamp: now,
+        });
+      }
+    }
+
+    const tryX = this.creature.x + nx * step;
+    const tryZ = this.creature.z + nz * step;
+    if (isWalkable(this.map, tryX, this.creature.z, 0.34, this.doors)) this.creature.x = tryX;
+    if (isWalkable(this.map, this.creature.x, tryZ, 0.34, this.doors)) this.creature.z = tryZ;
+
+    // Smooth monster yaw facing travel direction
+    const desiredYaw = Math.atan2(nx, nz);
+    let diff = desiredYaw - this.creature.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    this.creature.yaw += diff * Math.min(1, dt * 9);
+
+    // Spatial footsteps & vocals
+    this.footstepSoundTimer -= dt;
+    if (this.footstepSoundTimer <= 0) {
+      this.footstepSoundTimer = speed > 4.6 ? 0.36 : 0.56;
+      this.emitEvent({
+        id: `step_${now}`,
+        type: 'scary_sound',
+        x: this.creature.x,
+        z: this.creature.z,
+        sound: 'creature_step',
+        timestamp: now,
+      });
+    }
+    this.vocalSoundTimer -= dt;
+    if (this.vocalSoundTimer <= 0) {
+      this.vocalSoundTimer = 6 + Math.random() * 6;
+      this.emitEvent({
+        id: `voc_${now}`,
+        type: 'scary_sound',
+        x: this.creature.x,
+        z: this.creature.z,
+        sound: this.creature.behavior === 'chase' ? 'creature_growl' : 'creature_breath',
+        timestamp: now,
+      });
+    }
+  }
+
+  private pickPatrolPoint(): { x: number; z: number } {
+    const activeShrines = this.shrines.filter((s) => !s.completed);
+    if (activeShrines.length > 0 && Math.random() < 0.72) {
+      const sh = activeShrines[Math.floor(Math.random() * activeShrines.length)];
+      return { x: sh.x, z: sh.z };
+    }
+    if (this.gatesPowered) {
+      const g = this.exitGates[Math.floor(Math.random() * this.exitGates.length)];
+      return { x: g.x, z: g.z };
+    }
+    for (let i = 0; i < 20; i++) {
+      const gx = 1 + Math.floor(Math.random() * (this.map.gridWidth - 2));
+      const gz = 1 + Math.floor(Math.random() * (this.map.gridHeight - 2));
+      if (this.map.grid[gz][gx] !== 'wall') return gridToWorld(gx, gz);
+    }
+    return { x: 0, z: 0 };
+  }
+
+  private pickFarthestWalkablePoint(fromX: number, fromZ: number): { x: number; z: number } {
+    let best = { x: 0, z: 0 };
+    let bestD = -1;
+    for (let i = 0; i < 25; i++) {
+      const gx = 1 + Math.floor(Math.random() * (this.map.gridWidth - 2));
+      const gz = 1 + Math.floor(Math.random() * (this.map.gridHeight - 2));
+      if (this.map.grid[gz][gx] === 'wall') continue;
+      const c = gridToWorld(gx, gz);
+      const d = Math.hypot(c.x - fromX, c.z - fromZ);
+      if (d > bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  private checkRoundEnd(): void {
+    if (this.phase !== 'playing') return;
+    const all = Array.from(this.players.values());
+    const anyStillInPlay = all.some(
+      (p) => p.status === 'alive' || p.status === 'downed' || p.status === 'chaired'
+    );
+    // Also end immediately if ALL human players are eliminated or escaped and no alive humans remain?
+    // Keep match going while any survivor is still fighting, or end when all 4 are escaped/eliminated!
+    if (!anyStillInPlay) {
+      this.finishRound();
+    }
+  }
+
+  private finishRound(): void {
+    this.phase = 'ended';
+    this.stopLoop();
+
+    const all = Array.from(this.players.values());
+    const escaped = all.filter((p) => p.status === 'escaped').length;
+    const eliminated = all.filter((p) => p.status !== 'escaped').length;
+
+    if (escaped > eliminated) this.outcome = 'survivor_victory';
+    else if (escaped === eliminated) this.outcome = 'draw';
+    else this.outcome = 'entity_victory';
+
+    // Save only Score & Time Finished to Neon PostgreSQL via callback, then purge all heavy match data!
+    const finishedSeconds = Math.max(0, Math.round(this.roundDuration - this.timeRemaining));
+    this.callbacks.onMatchFinished?.(all, finishedSeconds);
+
+    // Delete heavy match data immediately after game ends to save RAM & storage!
+    this.doors = [];
+    this.hidingSpots = [];
+    this.pallets = [];
+    this.chairs = [];
+    this.traps = [];
+    this.entityPath = [];
+    this.activeChannels.clear();
+    this.botAI.clear();
+    this.checkedSpots.clear();
+    this.shrineLastScouted.clear();
+    this.lastShrineProgress.clear();
+    this.lastTargetPos.clear();
+    this.disconnectGrace.clear();
+    this.loadedHumans.clear();
+  }
+
+  private emitEvent(evt: GameEventPayload): void {
+    this.callbacks.onEmitEvent(evt);
+  }
+
+  public getState(): RoomStatePayload {
+    const connectedHumans = Array.from(this.players.values()).filter(
+      (p) => !p.isBot && !p.disconnected
+    ).length;
+    return {
+      code: this.code,
+      phase: this.phase,
+      outcome: this.outcome,
+      theme: this.theme,
+      mapSeed: this.mapSeed,
+      roundDuration: this.roundDuration,
+      timeRemaining: this.timeRemaining,
+      readyCount: this.loadedHumans.size,
+      humanTotal: Math.max(1, connectedHumans),
+      powerOutage: this.powerOutage,
+      shrinesCompleted: this.shrinesCompleted,
+      shrinesRequired: this.map.shrinesRequired,
+      gatesPowered: this.gatesPowered,
+      players: Array.from(this.players.values()),
+      creature: this.creature,
+      doors: this.doors,
+      hidingSpots: this.hidingSpots,
+      shrines: this.shrines,
+      pallets: this.pallets,
+      chairs: this.chairs,
+      exitGates: this.exitGates,
+      traps: this.traps,
+    };
+  }
+
+  public broadcastState(): void {
+    this.callbacks.onBroadcastState(this.getState());
+  }
+}
