@@ -130,6 +130,8 @@ export const App: React.FC = () => {
   });
   const [ambientScareFlash, setAmbientScareFlash] = useState(false);
   const [bonkFlash, setBonkFlash] = useState(false);
+  const [timeUpJumpscare, setTimeUpJumpscare] = useState(false);
+  const [spectateLabel, setSpectateLabel] = useState<string | null>(null);
   const playerTokenRef = useRef<string>(getOrCreatePlayerToken());
   const [loadingState, setLoadingState] = useState<{
     active: boolean;
@@ -257,6 +259,7 @@ export const App: React.FC = () => {
 
         if (nextRoom.phase === 'loading' || nextRoom.phase === 'playing') {
           setShowGameOverDelayed(false);
+          setTimeUpJumpscare(false);
           if (nextRoom.code !== 'SOLO') {
             saveActiveSession(nextRoom.code);
           }
@@ -386,7 +389,15 @@ export const App: React.FC = () => {
           sceneRef.current?.exitPointerLock();
           soundEngine.setMusicMode('gameover');
           const meEnded = nextRoom.players.find((p) => p.id === myId);
-          if (meEnded?.status === 'eliminated' || meEnded?.status === 'chaired') {
+          if (nextRoom.endedByTimeout) {
+            // Show global "TIME'S UP — YOU ALL GET KILLED" jumpscare to EVERY player for 3.4s!
+            setTimeUpJumpscare(true);
+            sceneRef.current?.triggerTimeoutJumpscare();
+            window.setTimeout(() => {
+              setTimeUpJumpscare(false);
+              setShowGameOverDelayed(true);
+            }, 3400);
+          } else if (meEnded?.status === 'eliminated' || meEnded?.status === 'chaired') {
             window.setTimeout(() => setShowGameOverDelayed(true), 2200);
           } else {
             setShowGameOverDelayed(true);
@@ -400,7 +411,11 @@ export const App: React.FC = () => {
           showBanner(evt.message);
         }
         if (evt.vfx) {
-          sceneRef.current?.triggerSkillVfx(evt.vfx, evt.x, evt.z);
+          sceneRef.current?.triggerSkillVfx(evt.vfx, evt.x, evt.z, evt.playerId);
+        }
+        if (evt.type === 'time_up') {
+          setTimeUpJumpscare(true);
+          sceneRef.current?.triggerTimeoutJumpscare();
         }
         if (evt.type === 'player_hit' || evt.type === 'player_downed') {
           sceneRef.current?.triggerBonkSwing();
@@ -448,9 +463,24 @@ export const App: React.FC = () => {
             soundEngine.playPowerOutage(true);
             break;
           case 'jumpscare':
-            if (evt.type === 'player_chaired') {
+            // Only play caught scream for the player actually caught (NOT for teammates across the map!)
+            if (evt.type === 'player_chaired' && evt.playerId === client.getLocalId()) {
+              soundEngine.playJumpscare();
+            } else if (evt.type === 'time_up') {
               soundEngine.playJumpscare();
             }
+            break;
+          case 'skill_heal':
+            soundEngine.playSkillSound('heal', evt.x, evt.z);
+            break;
+          case 'skill_decode':
+            soundEngine.playSkillSound('decode', evt.x, evt.z);
+            break;
+          case 'skill_stun':
+            soundEngine.playSkillSound('stun', evt.x, evt.z);
+            break;
+          case 'skill_speed':
+            soundEngine.playSkillSound('speed', evt.x, evt.z);
             break;
           case 'escaped':
           case 'exit_unlocked':
@@ -502,6 +532,7 @@ export const App: React.FC = () => {
         onFlashlightChange: (on) => setFlashlightOn(on),
         onPointerLockChange: (locked) => setIsPointerLocked(locked),
         onVitalsChange: (v) => setVitals(v),
+        onSpectateTargetChange: (lbl) => setSpectateLabel(lbl),
       });
       sceneRef.current.applyQuality(settings.videoQuality);
     }
@@ -750,7 +781,10 @@ export const App: React.FC = () => {
           lastHeardWord={lastHeardWord}
           micStatus={micStatus}
           micLevel={micLevel}
-          onEnableMic={() => voiceRef.current?.start()}
+          timeUpJumpscare={timeUpJumpscare}
+          spectateLabel={spectateLabel}
+          onEnableMic={() => voiceRef.current?.toggle()}
+          onTapReciteWord={() => voiceRef.current?.advanceWordByTap()}
           onRequestLock={() => sceneRef.current?.requestPointerLock()}
           onJoystickMove={(x, y) => sceneRef.current?.setJoystickInput(x, y)}
           onLookDelta={(dx, dy) => sceneRef.current?.addLookDelta(dx, dy)}

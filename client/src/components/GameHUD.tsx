@@ -49,7 +49,10 @@ interface GameHUDProps {
   micLevel: number;
   ambientScareFlash?: boolean;
   bonkFlash?: boolean;
+  timeUpJumpscare?: boolean;
+  spectateLabel?: string | null;
   onEnableMic: () => void;
+  onTapReciteWord?: () => void;
   onRequestLock: () => void;
   onJoystickMove: (x: number, y: number) => void;
   onLookDelta: (dx: number, dy: number) => void;
@@ -289,7 +292,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   micLevel,
   ambientScareFlash = false,
   bonkFlash = false,
+  timeUpJumpscare = false,
+  spectateLabel = null,
   onEnableMic,
+  onTapReciteWord,
   onRequestLock,
   onJoystickMove,
   onLookDelta,
@@ -315,13 +321,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     ? Math.hypot(room.creature.x - local.x, room.creature.z - local.z)
     : 99;
   const isRetreating = room.creature.behavior === 'retreat' || room.creature.stunTimer > 0;
+  // NEVER flash red danger/heartbeat when the Entity is chasing or catching ANOTHER teammate across the map!
+  const isChasingMe =
+    !isRetreating &&
+    room.creature.behavior === 'chase' &&
+    room.creature.targetPlayerId === localId;
   const inDanger =
     !isRetreating &&
     (local?.status === 'alive' || local?.status === 'downed') &&
-    (room.creature.behavior === 'chase' || distToCreature < 13);
+    (isChasingMe || distToCreature < 11.5);
 
   const heartbeatTier: 'QUIET' | 'FAINT' | 'CLOSE' | 'RUN!' =
-    isRetreating || distToCreature > 24
+    isRetreating ||
+    (local?.status !== 'alive' && local?.status !== 'downed') ||
+    distToCreature > 24
       ? 'QUIET'
       : distToCreature > 16
       ? 'FAINT'
@@ -465,6 +478,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
+      {/* GLOBAL "TIME'S UP — YOU ALL GET KILLED" FULL-SCREEN JUMPSCARE */}
+      {timeUpJumpscare && (
+        <div className="fixed inset-0 z-50 pointer-events-none flex flex-col items-center justify-center bg-black/80 overflow-hidden">
+          <img
+            src="/textures/monster-face.jpg"
+            alt="The Entity"
+            className="absolute inset-0 w-full h-full object-cover opacity-85 contrast-150 saturate-125 scale-110 animate-pulse"
+          />
+          <div
+            className="absolute inset-0 animate-vignette"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(185,28,28,0.28) 25%, rgba(69,10,10,0.92) 90%)',
+            }}
+          />
+          <div className="relative z-10 text-center px-4 drop-shadow-[0_6px_30px_rgba(0,0,0,0.98)]">
+            <h2 className="font-horror text-4xl sm:text-7xl font-black tracking-[0.2em] text-red-500 animate-pulse">
+              TIME&apos;S UP
+            </h2>
+            <p className="font-horror text-lg sm:text-3xl font-extrabold tracking-[0.22em] text-red-100 uppercase mt-2">
+              YOU ALL GET KILLED
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Ambient Subliminal Jump-Scare Flash */}
       {ambientScareFlash && (
         <div className="fixed inset-0 z-40 pointer-events-none flex items-center justify-center bg-black/55">
@@ -579,12 +618,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           <div className="flex flex-wrap items-center justify-center gap-1.5">
             <button
+              type="button"
               onClick={onEnableMic}
               className={`pointer-events-auto inline-flex items-center gap-1 rounded-full border font-semibold uppercase tracking-wider cursor-pointer transition ${
                 isMobile ? 'px-2 py-0.5 text-[9px]' : 'px-2.5 py-0.5 text-[10px] gap-1.5'
               } ${
                 micStatus === 'listening'
                   ? 'bg-emerald-950/75 border-emerald-500/60 text-emerald-200'
+                  : micStatus === 'unsupported'
+                  ? 'bg-amber-950/80 border-amber-500/65 text-amber-200'
                   : 'bg-red-950/80 border-red-600/70 text-red-200'
               }`}
             >
@@ -593,7 +635,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               ) : (
                 <MicOff className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
               )}
-              <span>{micStatus === 'listening' ? 'Mic On' : 'Mic'}</span>
+              <span>
+                {micStatus === 'listening'
+                  ? 'Mic On'
+                  : micStatus === 'denied'
+                  ? 'Mic Blocked'
+                  : micStatus === 'unsupported'
+                  ? 'Tap Pray'
+                  : 'Tap Mic'}
+              </span>
               {micStatus === 'listening' && (
                 <span className="w-4 h-1 rounded-full bg-zinc-900 overflow-hidden">
                   <span
@@ -787,46 +837,39 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             })}
           </p>
 
-          <div className="mt-1.5 w-full h-1 bg-zinc-900 overflow-hidden">
-            <div
-              className="h-full bg-amber-400 transition-all duration-200"
-              style={{
-                width: `${verseWords.length ? Math.round((verseMatchedCount / verseWords.length) * 100) : 0}%`,
-              }}
-            />
+          <div className="mt-1.5 flex items-center gap-2">
+            <div className="flex-1 h-1 bg-zinc-900 overflow-hidden">
+              <div
+                className="h-full bg-amber-400 transition-all duration-200"
+                style={{
+                  width: `${verseWords.length ? Math.round((verseMatchedCount / verseWords.length) * 100) : 0}%`,
+                }}
+              />
+            </div>
+            {(micStatus === 'unsupported' || micStatus === 'denied') && onTapReciteWord && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onTapReciteWord();
+                }}
+                className="pointer-events-auto shrink-0 px-2.5 py-1 rounded bg-amber-500/90 hover:bg-amber-400 text-zinc-950 font-bold text-[10px] uppercase tracking-wider active:scale-95"
+              >
+                Recite Word
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* CENTER INTERACTION PROMPT (Tappable directly on mobile!) */}
-      {local?.status === 'alive' && prompt && (
-        isMobile ? (
-          <button
-            type="button"
-            onTouchStart={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onInteract();
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onInteract();
-            }}
-            className="pointer-events-auto absolute top-[46%] left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/80 border border-amber-400/70 text-zinc-100 text-[10px] font-semibold uppercase tracking-wider shadow-2xl backdrop-blur-sm active:scale-95"
-          >
-            <span className="px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 font-mono-hud text-[9px] font-bold">
-              TAP
-            </span>
-            <span className="truncate max-w-[200px]">{prompt.replace(/^\[E\]\s*/i, '')}</span>
-          </button>
-        ) : (
-          <div className="absolute top-[56%] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/75 border border-white/35 text-zinc-100 text-xs font-semibold uppercase tracking-wider shadow-2xl backdrop-blur-sm">
-            <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
-              E
-            </kbd>
-            <span>{prompt.replace(/^\[E\]\s*/i, '')}</span>
-          </div>
-        )
+      {/* CENTER INTERACTION PROMPT (Desktop ONLY — hidden on mobile because the bottom-right Hand button handles actions!) */}
+      {!isMobile && local?.status === 'alive' && prompt && (
+        <div className="absolute top-[56%] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/75 border border-white/35 text-zinc-100 text-xs font-semibold uppercase tracking-wider shadow-2xl backdrop-blur-sm">
+          <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-950 font-mono-hud text-[10px] font-bold">
+            E
+          </kbd>
+          <span>{prompt.replace(/^\[E\]\s*/i, '')}</span>
+        </div>
       )}
 
       {/* KNOCKED DOWN (0 HEART) CRAWL BANNER */}
@@ -1028,15 +1071,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* Spectator Overlay */}
-      {local?.status === 'eliminated' && (
-        <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-5 py-2.5 bg-[#0c0c0f]/92 border border-red-800/80 pointer-events-auto">
-          <Eye className="w-4 h-4 text-red-400" />
-          <span className="text-xs font-semibold uppercase tracking-wider text-zinc-200">
-            Eliminated — Spectating Squad
+      {local?.status === 'eliminated' && !timeUpJumpscare && (
+        <div className="absolute bottom-6 sm:bottom-8 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-4 sm:px-5 py-2 bg-[#0c0c0f]/92 border border-red-800/80 rounded-full pointer-events-auto shadow-2xl">
+          <Eye className="w-4 h-4 text-red-400 shrink-0" />
+          <span className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-zinc-200 whitespace-nowrap">
+            {spectateLabel ? `Spectating: ${spectateLabel}` : 'Eliminated — Spectating Squad'}
           </span>
           <button
             onClick={onCycleSpectator}
-            className="px-3 py-1 bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-bold uppercase cursor-pointer"
+            className="px-3 py-1 rounded-full bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-bold uppercase cursor-pointer"
           >
             Next
           </button>

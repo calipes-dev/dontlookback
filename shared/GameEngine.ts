@@ -49,8 +49,9 @@ export class GameEngine {
   public theme: LocationTheme = 'hospital';
   public mapSeed: number = Math.floor(Math.random() * 1_000_000);
   public map: GeneratedMap;
-  public roundDuration = 300; // 5 minutes
-  public timeRemaining = 300;
+  public roundDuration = 1200; // 20 minutes
+  public timeRemaining = 1200;
+  public endedByTimeout = false;
   public powerOutage = false;
   public shrinesCompleted = 0;
   public gatesPowered = false;
@@ -440,7 +441,8 @@ export class GameEngine {
     this.phase = 'loading';
     this.loadedHumans.clear();
     this.outcome = null;
-    this.timeRemaining = this.roundDuration; // 300s = 5 minutes
+    this.endedByTimeout = false;
+    this.timeRemaining = this.roundDuration; // 1200s = 20 minutes
     this.powerOutage = false;
     this.powerOutageTimer = 0;
     this.shrinesCompleted = 0;
@@ -556,6 +558,7 @@ export class GameEngine {
     this.removeAllBots();
     this.phase = 'lobby';
     this.outcome = null;
+    this.endedByTimeout = false;
     for (const p of this.players.values()) {
       p.status = 'alive';
       p.hearts = 1.0;
@@ -854,12 +857,12 @@ export class GameEngine {
     p.skillCooldown = roleDef.skillCooldown;
 
     if (p.role === 'healer') {
-      // Sanctuary Mend: heals +0.5 Heart (half heart) to self AND nearby teammates within 14m!
+      // Sanctuary Mend: heals +0.5 Heart (half heart) to self AND nearby teammates within 15m!
       let healedNames: string[] = [];
       for (const ally of this.players.values()) {
         if (ally.status !== 'alive') continue;
         const d = Math.hypot(ally.x - p.x, ally.z - p.z);
-        if (d <= 14.0 && ally.hearts < ally.maxHearts) {
+        if (d <= 15.0 && ally.hearts < ally.maxHearts) {
           ally.hearts = Math.min(ally.maxHearts, Math.round((ally.hearts + 0.5) * 10) / 10);
           healedNames.push(ally.name);
         }
@@ -871,16 +874,17 @@ export class GameEngine {
         x: p.x,
         z: p.z,
         vfx: 'heal',
+        playerId: p.id,
         message:
           healedNames.length > 0
             ? `${p.name} used Sanctuary Mend (+½ Heart to ${healedNames.join(', ')})!`
             : `${p.name} cast Sanctuary Mend (Everyone is full heart)!`,
-        sound: 'holy_repel',
+        sound: 'skill_heal',
         timestamp: Date.now(),
       });
     } else if (p.role === 'decoder') {
-      // Sacred Focus: +18% surge to nearest Shrine & +40% decode speed for 7s (NO Entity reveal — reveal is bonk-only!)
-      p.decodeBoostTimer = 7.0;
+      // Sacred Focus: +18% surge to nearest Shrine & +45% decode speed for 9s!
+      p.decodeBoostTimer = 9.0;
       let bestShrine: ShrineData | null = null;
       let bestD = Infinity;
       for (const sh of this.shrines) {
@@ -900,15 +904,16 @@ export class GameEngine {
         x: bestShrine?.x ?? p.x,
         z: bestShrine?.z ?? p.z,
         vfx: 'decode',
-        message: `${p.name} activated Sacred Focus (+18% Shrine & faster decode)!`,
-        sound: 'pickup_key',
+        playerId: p.id,
+        message: `${p.name} activated Sacred Focus (+18% Shrine & +45% decode)!`,
+        sound: 'skill_decode',
         timestamp: Date.now(),
       });
     } else if (p.role === 'rescuer') {
-      // Holy Intervention: blinding prayer pulse (11m) stuns Entity for 2.6s!
+      // Holy Intervention: blinding prayer shockwave (12m) stuns Entity for 3.0s!
       const dist = Math.hypot(this.creature.x - p.x, this.creature.z - p.z);
-      if (dist <= 11.5) {
-        this.stunCreature(2.6, `${p.name} unleashed Holy Intervention — Entity stunned!`);
+      if (dist <= 12.0) {
+        this.stunCreature(3.0, `${p.name} unleashed Holy Intervention — Entity stunned!`, p.id);
         p.score += 180;
       } else {
         this.emitEvent({
@@ -917,18 +922,19 @@ export class GameEngine {
           x: p.x,
           z: p.z,
           vfx: 'stun',
+          playerId: p.id,
           message: `${p.name} fired Holy Intervention (Entity out of range!)`,
-          sound: 'holy_repel',
+          sound: 'skill_stun',
           timestamp: Date.now(),
         });
       }
     } else if (p.role === 'support') {
-      // Wind of Grace: grants +32% movement speed for 6s to self AND all teammates within 16m!
+      // Wind of Grace: grants +34% movement speed for 7s to self AND all teammates within 17m!
       let boosted = 0;
       for (const ally of this.players.values()) {
         if (ally.status !== 'alive') continue;
-        if (Math.hypot(ally.x - p.x, ally.z - p.z) <= 16.0) {
-          ally.speedBoostTimer = Math.max(ally.speedBoostTimer, 6.0);
+        if (Math.hypot(ally.x - p.x, ally.z - p.z) <= 17.0) {
+          ally.speedBoostTimer = Math.max(ally.speedBoostTimer, 7.0);
           boosted++;
         }
       }
@@ -939,8 +945,9 @@ export class GameEngine {
         x: p.x,
         z: p.z,
         vfx: 'speed',
-        message: `${p.name} cast Wind of Grace (+32% Speed to ${boosted} survivor${boosted === 1 ? '' : 's'})!`,
-        sound: 'holy_repel',
+        playerId: p.id,
+        message: `${p.name} cast Wind of Grace (+34% Speed to ${boosted} survivor${boosted === 1 ? '' : 's'})!`,
+        sound: 'skill_speed',
         timestamp: Date.now(),
       });
     }
@@ -986,7 +993,7 @@ export class GameEngine {
     this.broadcastState();
   }
 
-  private stunCreature(seconds: number, message: string): void {
+  private stunCreature(seconds: number, message: string, casterId?: string): void {
     this.creature.behavior = 'stunned';
     this.creature.mimicMode = 'none';
     this.creature.stunTimer = Math.max(this.creature.stunTimer, seconds);
@@ -999,8 +1006,9 @@ export class GameEngine {
       x: this.creature.x,
       z: this.creature.z,
       vfx: 'stun',
+      playerId: casterId,
       message,
-      sound: 'holy_repel',
+      sound: 'skill_stun',
       timestamp: Date.now(),
     });
   }
@@ -1043,10 +1051,24 @@ export class GameEngine {
     }
   }
 
+  /** Returns dynamic Entity escalation stats across the 20-minute match */
+  private getEntityPhaseStats(): { patrol: number; chase: number; cooldown: number } {
+    if (this.gatesPowered || this.matchElapsed >= 840) {
+      // Late / Endgame Bloodlust (14:00 - 20:00 or Gates Powered)
+      return { patrol: 3.75, chase: 5.05, cooldown: 1.65 };
+    }
+    if (this.matchElapsed >= 420) {
+      // Mid Game Escalation (7:00 - 14:00)
+      return { patrol: 3.45, chase: 4.8, cooldown: 1.8 };
+    }
+    // Early Stalker Phase (0:00 - 7:00)
+    return { patrol: 3.15, chase: 4.55, cooldown: 1.95 };
+  }
+
   /** 1-Heart Bonk System: 1.0 -> 0.5 (Half Heart), 0.5 -> 0 (Knockdown!) + Reveals Entity for 3s ONLY on bonk! */
   private bonkSurvivor(p: PlayerState): void {
     if (p.status !== 'alive') return;
-    this.creature.attackCooldown = 1.95;
+    this.creature.attackCooldown = this.getEntityPhaseStats().cooldown;
     this.creature.revealTimer = 3.0; // Show Entity location ONLY for 3s when someone gets bonked!
     this.activeChannels.delete(p.id);
     p.actionLabel = null;
@@ -1080,9 +1102,9 @@ export class GameEngine {
         timestamp: Date.now(),
       });
     } else {
-      // 2nd bonk: 0 Hearts -> KNOCKDOWN + spinning daze stars!
+      // 2nd bonk: 0 Hearts -> KNOCKDOWN + spinning daze stars! (60s bleedout paced for 20-min match)
       p.status = 'downed';
-      p.downedTimer = 32;
+      p.downedTimer = 60;
       p.dazedTimer = 5.0;
       p.isRunning = false;
       p.isCrouching = true;
@@ -1145,7 +1167,7 @@ export class GameEngine {
       p.z = bestChair.z;
     }
     p.status = 'chaired';
-    p.chairTimer = p.chairCount === 1 ? 55 : 30; // Paced for a tense 5-minute match!
+    p.chairTimer = p.chairCount === 1 ? 120 : 75; // 2:00 on 1st capture, 1:15 on 2nd capture (20-min balance)
     this.emitEvent({
       id: `evt_${Date.now()}`,
       type: 'player_chaired',
@@ -1216,15 +1238,25 @@ export class GameEngine {
     const dt = Math.min(0.1, (now - this.lastTickTime) / 1000);
     this.lastTickTime = now;
 
-    // Round timer & elapsed
+    // Round timer & elapsed (20:00 match — if time runs out, ALL remaining survivors are killed with global jumpscare!)
     this.matchElapsed += dt;
     this.timeRemaining = Math.max(0, this.timeRemaining - dt);
     if (this.timeRemaining <= 0) {
+      this.endedByTimeout = true;
       for (const p of this.players.values()) {
         if (p.status === 'alive' || p.status === 'downed' || p.status === 'chaired') {
           p.status = 'eliminated';
         }
       }
+      this.emitEvent({
+        id: `evt_timeout_${now}`,
+        type: 'time_up',
+        x: this.creature.x,
+        z: this.creature.z,
+        message: "TIME'S UP — YOU ALL GET KILLED!",
+        sound: 'jumpscare',
+        timestamp: now,
+      });
       this.finishRound();
       this.broadcastState();
       return;
@@ -1320,7 +1352,7 @@ export class GameEngine {
       const chan = this.activeChannels.get(p.id);
       if (chan && p.status === 'alive') {
         const roleDef = SURVIVOR_ROLES[p.role];
-        const decodeBoost = p.decodeBoostTimer > 0 ? 1.4 : 1.0;
+        const decodeBoost = p.decodeBoostTimer > 0 ? 1.45 : 1.0;
 
         if (chan.kind === 'shrine') {
           const sh = this.shrines.find((s) => s.id === chan.targetId);
@@ -1329,8 +1361,8 @@ export class GameEngine {
             p.actionLabel = null;
             p.actionProgress = 0;
           } else {
-            // Slower 5-minute horror pacing: ~24s base, ~17.5s for Decoder!
-            this.advanceShrine(sh, 4.2 * roleDef.decodeSpeedMult * decodeBoost * dt, p);
+            // 20-minute match pacing: ~62s base, ~46s Decoder, faster with Sacred Focus & Bible verses!
+            this.advanceShrine(sh, 1.6 * roleDef.decodeSpeedMult * decodeBoost * dt, p);
           }
         } else if (chan.kind === 'gate') {
           const gate = this.exitGates.find((g) => g.id === chan.targetId);
@@ -1341,7 +1373,7 @@ export class GameEngine {
           } else {
             gate.unlockProgress = Math.min(
               100,
-              gate.unlockProgress + 7.5 * roleDef.decodeSpeedMult * dt
+              gate.unlockProgress + 4.2 * roleDef.decodeSpeedMult * dt
             );
             p.actionProgress = Math.round(gate.unlockProgress);
             if (gate.unlockProgress >= 100) {
@@ -1373,7 +1405,7 @@ export class GameEngine {
             p.actionLabel = null;
             p.actionProgress = 0;
           } else {
-            p.actionProgress = Math.min(100, p.actionProgress + 68 * roleDef.rescueSpeedMult * dt);
+            p.actionProgress = Math.min(100, p.actionProgress + 42 * roleDef.rescueSpeedMult * dt);
             if (p.actionProgress >= 100) {
               ch.occupantId = null;
               victim.chairId = null;
@@ -1407,7 +1439,7 @@ export class GameEngine {
             p.actionLabel = null;
             p.actionProgress = 0;
           } else {
-            p.actionProgress = Math.min(100, p.actionProgress + 52 * roleDef.reviveSpeedMult * dt);
+            p.actionProgress = Math.min(100, p.actionProgress + 26 * roleDef.reviveSpeedMult * dt);
             if (p.actionProgress >= 100) {
               victim.status = 'alive';
               victim.hearts = 0.5;
@@ -1661,8 +1693,9 @@ export class GameEngine {
       }
       this.lastTargetPos.set(bestTarget.id, { x: bestTarget.x, z: bestTarget.z });
 
-      // Slower, tense 5-minute chase pacing (4.65 m/s chase vs 4.25 m/s sprint; slows to 2.1 during blade-wipe!)
-      const chaseSpeed = this.creature.attackCooldown > 0.85 ? 2.1 : 4.65;
+      // Escalating 20-minute chase pacing (4.55 -> 4.80 -> 5.05 m/s; slows to 2.1 during blade-wipe!)
+      const phaseStats = this.getEntityPhaseStats();
+      const chaseSpeed = this.creature.attackCooldown > 0.85 ? 2.1 : phaseStats.chase;
       this.creature.speed = chaseSpeed;
       this.moveCreaturePath(aimX, aimZ, chaseSpeed, dt, now, true);
 
@@ -1756,9 +1789,10 @@ export class GameEngine {
       this.targetPos = this.pickShrineToGuard(now);
     }
 
-    this.creature.speed = 3.15;
+    const patrolSpeed = this.getEntityPhaseStats().patrol;
+    this.creature.speed = patrolSpeed;
     if (this.targetPos) {
-      this.moveCreaturePath(this.targetPos.x, this.targetPos.z, 3.15, dt, now, true);
+      this.moveCreaturePath(this.targetPos.x, this.targetPos.z, patrolSpeed, dt, now, true);
     }
   }
 
@@ -2003,6 +2037,7 @@ export class GameEngine {
       mapSeed: this.mapSeed,
       roundDuration: this.roundDuration,
       timeRemaining: this.timeRemaining,
+      endedByTimeout: this.endedByTimeout,
       readyCount: this.loadedHumans.size,
       humanTotal: Math.max(1, connectedHumans),
       powerOutage: this.powerOutage,

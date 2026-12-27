@@ -23,18 +23,20 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const escapedCount = room.players.filter((p) => p.status === 'escaped').length;
   const eliminatedCount = room.players.filter((p) => p.status !== 'escaped').length;
 
-  const title =
-    outcome === 'survivor_victory'
-      ? 'SURVIVOR VICTORY'
-      : outcome === 'draw'
-      ? 'DRAW'
-      : 'ENTITY VICTORY';
-  const subtitle =
-    outcome === 'survivor_victory'
-      ? `${escapedCount} of 4 survivors cleansed the shrines and escaped alive.`
-      : outcome === 'draw'
-      ? `${escapedCount} escaped, ${eliminatedCount} claimed by the Entity.`
-      : `${eliminatedCount} of 4 survivors were claimed in the dark.`;
+  const title = room.endedByTimeout
+    ? "TIME'S UP"
+    : outcome === 'survivor_victory'
+    ? 'SURVIVOR VICTORY'
+    : outcome === 'draw'
+    ? 'DRAW'
+    : 'ENTITY VICTORY';
+  const subtitle = room.endedByTimeout
+    ? 'Time ran out — you all got killed in the dark.'
+    : outcome === 'survivor_victory'
+    ? `${escapedCount} of 4 survivors cleansed the shrines and escaped alive.`
+    : outcome === 'draw'
+    ? `${escapedCount} escaped, ${eliminatedCount} claimed by the Entity.`
+    : `${eliminatedCount} of 4 survivors were claimed in the dark.`;
 
   const sorted = [...room.players].sort((a, b) => b.score - a.score);
 

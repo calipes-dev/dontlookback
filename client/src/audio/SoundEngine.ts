@@ -29,8 +29,6 @@ class SoundEngine {
   private musicMode: MusicMode = 'none';
   private musicTimer: number | null = null;
   private currentTheme: string = 'hospital';
-  private rainSource: AudioBufferSourceNode | null = null;
-  private rainGain: GainNode | null = null;
   private jumpscareAudio: HTMLAudioElement | null = null;
   private jumpscareBuffer: AudioBuffer | null = null;
   private jumpscareLoading = false;
@@ -172,15 +170,9 @@ class SoundEngine {
       window.clearInterval(this.musicTimer);
       this.musicTimer = null;
     }
-    if (mode !== 'gameplay') {
-      this.stopRainAmbience();
-    }
     if (mode === 'none') return;
 
     this.init();
-    if (mode === 'gameplay') {
-      this.startRainAmbience();
-    }
     this.playMusicPulse();
     const intervalMs = mode === 'gameplay' ? 1400 : 3200;
     this.musicTimer = window.setInterval(() => this.playMusicPulse(), intervalMs);
@@ -744,45 +736,6 @@ class SoundEngine {
     osc.stop(now + 0.58);
   }
 
-  private startRainAmbience(): void {
-    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.rainSource) return;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    src.loop = true;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 1050;
-    filter.Q.value = 0.65;
-
-    const gain = this.ctx.createGain();
-    // Subtle low-volume rain ambience so it never drowns out monster cues or voice
-    gain.gain.value = 0.024;
-
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.sfxGain);
-    src.start();
-    this.rainSource = src;
-    this.rainGain = gain;
-  }
-
-  private stopRainAmbience(): void {
-    if (this.rainSource) {
-      try {
-        this.rainSource.stop();
-      } catch {
-        // ignore
-      }
-      this.rainSource.disconnect();
-      this.rainSource = null;
-    }
-    if (this.rainGain) {
-      this.rainGain.disconnect();
-      this.rainGain = null;
-    }
-  }
-
   public playThunder(): void {
     this.init();
     if (!this.ctx || !this.noiseBuffer) return;
@@ -938,6 +891,113 @@ class SoundEngine {
       osc.start(now + idx * 0.08);
       osc.stop(now + 1.15);
     });
+  }
+
+  /** Bespoke audio cues for each of the 4 Survivor Role Skills */
+  public playSkillSound(kind: 'heal' | 'decode' | 'stun' | 'speed', x?: number, z?: number): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination(x, z);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(1.4);
+
+    if (kind === 'heal') {
+      // Warm ascending emerald sanctuary angel chime
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+        if (!this.ctx) return;
+        const t = now + i * 0.075;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.22, t + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.95);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 1.0);
+      });
+    } else if (kind === 'decode') {
+      // Crystalline arcane glyph surge
+      [440, 659.25, 880, 1318.5].forEach((freq, i) => {
+        if (!this.ctx) return;
+        const t = now + i * 0.055;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.08, t + 0.42);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.18, t + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.7);
+      });
+    } else if (kind === 'stun') {
+      // Thunderous holy bell shockwave + radiant chord
+      const sub = this.ctx.createOscillator();
+      const subG = this.ctx.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(140, now);
+      sub.frequency.exponentialRampToValueAtTime(38, now + 0.45);
+      subG.gain.setValueAtTime(0.55, now);
+      subG.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+      sub.connect(subG);
+      subG.connect(dest);
+      sub.start(now);
+      sub.stop(now + 0.55);
+
+      [587.33, 880, 1174.66].forEach((freq) => {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now);
+        g.gain.setValueAtTime(0.24, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(now);
+        osc.stop(now + 1.2);
+      });
+    } else if (kind === 'speed') {
+      // Kinetic golden wind-whoosh sweep + uplifting chime
+      if (this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(350, now);
+        bp.frequency.exponentialRampToValueAtTime(2200, now + 0.45);
+        bp.Q.value = 2.2;
+        const ng = this.ctx.createGain();
+        ng.gain.setValueAtTime(0.001, now);
+        ng.gain.linearRampToValueAtTime(0.32, now + 0.14);
+        ng.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+        src.connect(bp);
+        bp.connect(ng);
+        ng.connect(dest);
+        src.start(now, 0, 0.8);
+      }
+      [493.88, 659.25, 987.77].forEach((freq, i) => {
+        if (!this.ctx) return;
+        const t = now + i * 0.06;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.16, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.6);
+      });
+    }
   }
 
   public playHolyRepel(): void {

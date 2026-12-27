@@ -61,6 +61,7 @@ interface SceneCallbacks {
   onFlashlightChange: (on: boolean) => void;
   onPointerLockChange: (locked: boolean) => void;
   onVitalsChange?: (vitals: PlayerVitals) => void;
+  onSpectateTargetChange?: (label: string | null) => void;
 }
 
 export class HorrorScene {
@@ -90,7 +91,6 @@ export class HorrorScene {
   private parkAnims: AmusementParkAnimHandles | null = null;
   private tmpVec = new THREE.Vector3();
   private lastLosCheckMs = 0;
-  private windowRainDrops: THREE.Mesh[] = [];
   private windowSkyMats: THREE.MeshBasicMaterial[] = [];
   private lightningTimer = 0;
   private playerMeshes = new Map<
@@ -111,12 +111,14 @@ export class HorrorScene {
   private creatureMesh: THREE.Group | null = null;
   private entitySilhouette: THREE.Group | null = null;
   private activeVfx: {
-    ring: THREE.Mesh;
-    pillar: THREE.Mesh;
+    group: THREE.Group;
+    kind: SkillVfxKind;
     age: number;
     maxAge: number;
     maxScale: number;
+    motes: THREE.Object3D[];
   }[] = [];
+  private skillCastTimers = new Map<string, number>();
   private hitShakeTimer = 0;
   private ceilingLights: { x: number; z: number; color: number; mesh: THREE.Mesh; flickering: boolean; broken: boolean }[] = [];
   private pooledRoomLights: THREE.PointLight[] = [];
@@ -124,15 +126,18 @@ export class HorrorScene {
   private particles: THREE.Points | null = null;
   private holyLightFlash: THREE.PointLight | null = null;
   private holyFlashIntensity = 0;
+  private chairFocusLight: THREE.PointLight | null = null;
   private menuLampGroup: THREE.Group | null = null;
   private menuDollsGroup: THREE.Group | null = null;
   private jumpscareTimer = 0;
+  private timeoutJumpscareTimer = 0;
   private bonkSwingTimer = 0;
   private catchChairPos = new THREE.Vector3();
   private prevLocalStatus: string = 'alive';
   private prevMimicMode: string = 'none';
   private mimicBurstTimer = 0;
   private jumpscareLight: THREE.PointLight | null = null;
+  private lastSpectateLabel: string | null = null;
 
   // Local player controller
   private flashlight: THREE.SpotLight;
@@ -140,7 +145,10 @@ export class HorrorScene {
   private flashlightOn = true;
   private yaw = 0;
   private pitch = 0;
+  private targetYaw = 0;
+  private targetPitch = 0;
   private characterYaw = 0;
+  private characterTurnBank = 0;
   private velX = 0;
   private velZ = 0;
   private smoothCamPos = new THREE.Vector3(0, 1.8, 3);
@@ -213,6 +221,10 @@ export class HorrorScene {
     this.jumpscareLight = new THREE.PointLight(0xffdddd, 0, 8);
     this.camera.add(this.jumpscareLight);
 
+    // Warm overhead Blood Chair focus light (turns ON only while YOUR character is tied to a chair!)
+    this.chairFocusLight = new THREE.PointLight(0xffdca8, 0, 8.5, 1.3);
+    this.scene.add(this.chairFocusLight);
+
     // Dynamic 3-PointLight pool (replaces 18+ static PointLights for 2-3x higher FPS!)
     for (let i = 0; i < 3; i++) {
       const pl = new THREE.PointLight(0xffe3ba, 0, 18, 1.35);
@@ -261,7 +273,10 @@ export class HorrorScene {
   }
 
   private createParticles(): void {
-    const count = 350;
+    const isTouch =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window || navigator.maxTouchPoints > 0 || Math.min(window.innerWidth, window.innerHeight) <= 540);
+    const count = isTouch ? 160 : 320;
     const geo = new THREE.BufferGeometry();
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
@@ -340,6 +355,7 @@ export class HorrorScene {
     this.menuMode = false;
     this.roomState = null;
     this.jumpscareTimer = 0;
+    this.timeoutJumpscareTimer = 0;
     this.prevLocalStatus = 'alive';
     this.prevMimicMode = 'none';
     this.mimicBurstTimer = 0;
@@ -350,7 +366,10 @@ export class HorrorScene {
     this.mobileCrouching = false;
     this.yaw = 0;
     this.pitch = 0;
+    this.targetYaw = 0;
+    this.targetPitch = 0;
     this.characterYaw = 0;
+    this.characterTurnBank = 0;
     this.velX = 0;
     this.velZ = 0;
     this.battery = 100;
@@ -360,6 +379,9 @@ export class HorrorScene {
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.set(0, 0, 0);
     if (this.jumpscareLight) this.jumpscareLight.intensity = 0;
+    if (this.chairFocusLight) this.chairFocusLight.intensity = 0;
+    this.lastSpectateLabel = null;
+    this.callbacks.onSpectateTargetChange?.(null);
     this.localId = localPlayerId;
     this.clearWorld();
 
@@ -486,15 +508,6 @@ export class HorrorScene {
             canopy.position.set(tx, 0.14, 0.03);
             winGroup.add(trunk, canopy);
           });
-
-          const rainMat = new THREE.MeshBasicMaterial({ color: 0x9ec5e8, transparent: true, opacity: 0.45 });
-          for (let r = 0; r < 5; r++) {
-            const drop = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.18, 0.008), rainMat);
-            drop.position.set(-0.48 + r * 0.24, -0.4 + (r % 3) * 0.34, 0.036);
-            drop.rotation.z = 0.18;
-            winGroup.add(drop);
-            this.windowRainDrops.push(drop);
-          }
 
           const glassPane = new THREE.Mesh(new THREE.PlaneGeometry(1.36, 1.06), glassMat);
           glassPane.position.z = 0.042;
@@ -1491,6 +1504,8 @@ export class HorrorScene {
         this.pos.set(local.x, local.y, local.z);
         this.yaw = local.yaw;
         this.pitch = local.pitch;
+        this.targetYaw = local.yaw;
+        this.targetPitch = local.pitch;
       }
       // Rebuild local 3D character rig if role differs from initial placeholder
       if (this.localPlayerRole !== local.role) {
@@ -1581,11 +1596,19 @@ export class HorrorScene {
       }
     }
 
-    // Sync audio tension
-    if (local) {
+    // Sync audio tension ONLY relative to YOUR character (never play chase heartbeat when someone else is caught!)
+    if (local && (local.status === 'alive' || local.status === 'downed')) {
       const dist = Math.hypot(state.creature.x - this.pos.x, state.creature.z - this.pos.z);
-      const proximity = Math.max(0, Math.min(1, 1 - dist / 24));
-      soundEngine.setTension(proximity, state.creature.behavior === 'chase');
+      const isRetreating = state.creature.behavior === 'retreat' || state.creature.stunTimer > 0;
+      const proximity = isRetreating ? 0 : Math.max(0, Math.min(1, 1 - dist / 24));
+      const isChasingMe =
+        !isRetreating &&
+        state.creature.behavior === 'chase' &&
+        state.creature.targetPlayerId === localId &&
+        dist < 24;
+      soundEngine.setTension(proximity, isChasingMe);
+    } else {
+      soundEngine.setTension(0, false);
     }
   }
 
@@ -1614,12 +1637,18 @@ export class HorrorScene {
   }
 
   public addLookDelta(dx: number, dy: number): void {
-    this.yaw -= dx * 0.0045;
-    this.pitch = Math.max(-1.35, Math.min(1.35, this.pitch - dy * 0.0045));
+    this.targetYaw -= dx * 0.0042;
+    this.targetPitch = Math.max(-1.32, Math.min(1.32, this.targetPitch - dy * 0.0042));
   }
 
   public quickLookBack(): void {
+    this.targetYaw += Math.PI;
     this.yaw += Math.PI;
+  }
+
+  public triggerTimeoutJumpscare(): void {
+    this.timeoutJumpscareTimer = 3.4;
+    soundEngine.playJumpscare();
   }
 
   public setMobileRunning(running: boolean): void {
@@ -1643,7 +1672,10 @@ export class HorrorScene {
     this.holyFlashIntensity = 7.5;
   }
 
-  public triggerSkillVfx(kind: SkillVfxKind, x?: number, z?: number): void {
+  public triggerSkillVfx(kind: SkillVfxKind, x?: number, z?: number, casterId?: string): void {
+    if (casterId) {
+      this.skillCastTimers.set(casterId, 0.7);
+    }
     const colorMap: Record<SkillVfxKind, number> = {
       heal: 0x10b981,
       speed: 0xfbbf24,
@@ -1654,43 +1686,146 @@ export class HorrorScene {
     const hex = colorMap[kind];
     if (kind === 'bonk') {
       this.hitShakeTimer = 0.36;
-    } else if (kind === 'heal' || kind === 'stun') {
+    } else if (kind === 'heal' || kind === 'stun' || kind === 'decode' || kind === 'speed') {
       if (this.holyLightFlash) this.holyLightFlash.color.setHex(hex);
-      this.holyFlashIntensity = Math.max(this.holyFlashIntensity, 4.5);
+      this.holyFlashIntensity = Math.max(this.holyFlashIntensity, kind === 'stun' ? 7.0 : 4.2);
     }
 
     const vx = x ?? this.pos.x;
     const vz = z ?? this.pos.z;
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: hex,
-      transparent: true,
-      opacity: 0.85,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.72, 28), ringMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(vx, 0.12, vz);
+    const group = new THREE.Group();
+    group.position.set(vx, 0, vz);
+    const motes: THREE.Object3D[] = [];
 
-    const pillarMat = new THREE.MeshBasicMaterial({
-      color: hex,
-      transparent: true,
-      opacity: 0.42,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.9, 3.2, 16, 1, true), pillarMat);
-    pillar.position.set(vx, 1.6, vz);
+    const makeMat = (color: number, opacity: number) =>
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      });
 
-    this.worldGroup.add(ring, pillar);
+    // Primary ground wave ring
+    const ring1 = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.78, 28), makeMat(hex, 0.9));
+    ring1.name = 'mainRing';
+    ring1.rotation.x = -Math.PI / 2;
+    ring1.position.y = 0.1;
+    group.add(ring1);
+
+    if (kind === 'heal') {
+      const ring2 = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.42, 24), makeMat(0x6ee7b7, 0.75));
+      ring2.name = 'subRing';
+      ring2.rotation.x = -Math.PI / 2;
+      ring2.position.y = 0.14;
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(1.1, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+        makeMat(0x10b981, 0.28)
+      );
+      dome.name = 'dome';
+      dome.position.y = 0.05;
+      group.add(ring2, dome);
+
+      for (let i = 0; i < 6; i++) {
+        const cross = new THREE.Group();
+        const a = (i / 6) * Math.PI * 2;
+        const m = makeMat(0x6ee7b7, 0.95);
+        const cv = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.26, 0.04), m);
+        const ch = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 0.04), m);
+        cross.add(cv, ch);
+        cross.position.set(Math.cos(a) * 1.15, 0.4 + (i % 2) * 0.35, Math.sin(a) * 1.15);
+        cross.userData.angle = a;
+        cross.userData.radius = 1.15;
+        group.add(cross);
+        motes.push(cross);
+      }
+    } else if (kind === 'decode') {
+      const glyphA = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.04, 8, 28), makeMat(0x38bdf8, 0.9));
+      glyphA.name = 'spinA';
+      glyphA.rotation.x = Math.PI / 2;
+      glyphA.position.y = 0.85;
+      const glyphB = new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.035, 8, 24), makeMat(0xfbbf24, 0.85));
+      glyphB.name = 'spinB';
+      glyphB.rotation.x = Math.PI / 2;
+      glyphB.position.y = 1.45;
+      group.add(glyphA, glyphB);
+
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const shard = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.11, 0),
+          makeMat(i % 2 === 0 ? 0x7dd3fc : 0xfde047, 0.92)
+        );
+        shard.scale.set(0.55, 1.9, 0.55);
+        shard.position.set(Math.cos(a) * 0.95, 0.35, Math.sin(a) * 0.95);
+        shard.userData.angle = a;
+        shard.userData.radius = 0.95;
+        group.add(shard);
+        motes.push(shard);
+      }
+    } else if (kind === 'stun') {
+      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.85, 20, 14), makeMat(0xfef9c3, 0.5));
+      sphere.name = 'dome';
+      sphere.position.y = 1.1;
+      const rayRing = new THREE.Mesh(new THREE.RingGeometry(0.6, 1.35, 16), makeMat(0xfde047, 0.85));
+      rayRing.name = 'subRing';
+      rayRing.rotation.x = -Math.PI / 2;
+      rayRing.position.y = 1.05;
+      group.add(sphere, rayRing);
+
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const ray = new THREE.Mesh(new THREE.ConeGeometry(0.09, 1.3, 5), makeMat(0xffffff, 0.9));
+        ray.position.set(Math.cos(a) * 0.8, 1.1, Math.sin(a) * 0.8);
+        ray.rotation.z = -Math.cos(a) * (Math.PI / 2);
+        ray.rotation.x = Math.sin(a) * (Math.PI / 2);
+        ray.userData.angle = a;
+        ray.userData.radius = 0.8;
+        group.add(ray);
+        motes.push(ray);
+      }
+    } else if (kind === 'speed') {
+      for (let i = 0; i < 3; i++) {
+        const ribbon = new THREE.Mesh(
+          new THREE.TorusGeometry(0.85 + i * 0.25, 0.045, 6, 26, Math.PI * 1.4),
+          makeMat(i === 1 ? 0xfef08a : 0xf59e0b, 0.85)
+        );
+        ribbon.rotation.x = Math.PI / 2 + (i - 1) * 0.14;
+        ribbon.position.y = 0.35 + i * 0.45;
+        ribbon.userData.angle = i * 2.1;
+        ribbon.userData.radius = 0.85 + i * 0.25;
+        group.add(ribbon);
+        motes.push(ribbon);
+      }
+    } else {
+      const pillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.35, 0.75, 2.1, 12, 1, true),
+        makeMat(0xdc2626, 0.48)
+      );
+      pillar.name = 'dome';
+      pillar.position.y = 1.05;
+      group.add(pillar);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), makeMat(0xf87171, 0.95));
+        spark.position.set(Math.cos(a) * 0.45, 1.15, Math.sin(a) * 0.45);
+        spark.userData.angle = a;
+        spark.userData.radius = 0.45;
+        group.add(spark);
+        motes.push(spark);
+      }
+    }
+
+    this.worldGroup.add(group);
     this.activeVfx.push({
-      ring,
-      pillar,
+      group,
+      kind,
       age: 0,
-      maxAge: kind === 'bonk' ? 0.55 : 1.05,
-      maxScale: kind === 'bonk' ? 2.4 : kind === 'speed' ? 6.5 : 5.2,
+      maxAge: kind === 'bonk' ? 0.55 : kind === 'stun' ? 1.15 : 1.35,
+      maxScale: kind === 'bonk' ? 2.6 : kind === 'stun' ? 7.8 : kind === 'speed' ? 6.8 : 5.8,
+      motes,
     });
   }
 
@@ -1722,13 +1857,13 @@ export class HorrorScene {
     this.critters = [];
     this.ceilingFans = [];
     this.parkAnims = null;
-    this.windowRainDrops = [];
     this.windowSkyMats = [];
     this.playerMeshes.clear();
     this.localPlayerMesh = null;
     this.localPlayerRole = null;
     this.entitySilhouette = null;
     this.activeVfx = [];
+    this.skillCastTimers.clear();
     this.hitShakeTimer = 0;
     this.ceilingLights = [];
     this.glbMixers = [];
@@ -1757,7 +1892,9 @@ export class HorrorScene {
   private handleMouseMove = (e: MouseEvent): void => {
     if (!this.isPointerLocked || this.menuMode) return;
     this.yaw -= e.movementX * 0.0022;
-    this.pitch = Math.max(-1.35, Math.min(1.35, this.pitch - e.movementY * 0.0022));
+    this.pitch = Math.max(-1.32, Math.min(1.32, this.pitch - e.movementY * 0.0022));
+    this.targetYaw = this.yaw;
+    this.targetPitch = this.pitch;
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -1865,11 +2002,7 @@ export class HorrorScene {
       }
     }
 
-    // Animate falling rain outside windows & lightning sky flash
-    for (const drop of this.windowRainDrops) {
-      drop.position.y -= dt * 2.8;
-      if (drop.position.y < -0.45) drop.position.y = 0.48;
-    }
+    // Animate lightning sky flash outside windows (rain visuals removed for cleaner look & mobile FPS)
     if (this.lightningTimer > 0) {
       this.lightningTimer = Math.max(0, this.lightningTimer - dt);
       const flash = Math.sin(this.lightningTimer * 36) > 0 ? 0x9ec5f0 : 0x263b57;
@@ -1900,8 +2033,11 @@ export class HorrorScene {
       }
     }
 
-    // Animate realistic articulated critters (spiders, cockroaches, worms)
+    // Animate realistic articulated critters (skip distant critters >18m for silky 60 FPS on mobile!)
     for (const cr of this.critters) {
+      const dxC = cr.cx - this.pos.x;
+      const dzC = cr.cz - this.pos.z;
+      if (dxC * dxC + dzC * dzC > 324) continue;
       const ang = t * cr.speed + cr.phase;
       if (cr.kind === 'worm' && cr.segments) {
         // Peristaltic slithering & segment wave
@@ -2025,22 +2161,99 @@ export class HorrorScene {
       }
     }
 
-    // Update expanding 3D Skill & Bonk VFX bursts
+    // Update skill cast pose timers
+    for (const [pid, left] of Array.from(this.skillCastTimers.entries())) {
+      const next = left - dt;
+      if (next <= 0) this.skillCastTimers.delete(pid);
+      else this.skillCastTimers.set(pid, next);
+    }
+
+    // Smooth touch-camera interpolation for buttery mobile panning
+    const camSmooth = Math.min(1, 1 - Math.exp(-18 * dt));
+    this.yaw += (this.targetYaw - this.yaw) * camSmooth;
+    this.pitch += (this.targetPitch - this.pitch) * camSmooth;
+
+    // Update bespoke multi-layered 3D Skill & Bonk VFX bursts
     for (let i = this.activeVfx.length - 1; i >= 0; i--) {
       const fx = this.activeVfx[i];
       fx.age += dt;
       const pct = Math.min(1, fx.age / fx.maxAge);
-      const scale = 1 + pct * fx.maxScale;
-      fx.ring.scale.set(scale, scale, 1);
-      (fx.ring.material as THREE.MeshBasicMaterial).opacity = (1 - pct) * 0.85;
-      fx.pillar.scale.set(1 + pct * 1.4, 1 + pct * 0.4, 1 + pct * 1.4);
-      (fx.pillar.material as THREE.MeshBasicMaterial).opacity = (1 - pct) * 0.42;
+      const fade = Math.max(0, 1 - pct);
+
+      const mainRing = fx.group.getObjectByName('mainRing');
+      if (mainRing) {
+        const s = 1 + pct * fx.maxScale;
+        mainRing.scale.set(s, s, 1);
+      }
+      const subRing = fx.group.getObjectByName('subRing');
+      if (subRing) {
+        const s = 1 + pct * (fx.maxScale * 0.72);
+        subRing.scale.set(s, s, 1);
+        subRing.rotation.z += dt * 3.5;
+      }
+      const dome = fx.group.getObjectByName('dome');
+      if (dome) {
+        const ds = 1 + pct * (fx.kind === 'stun' ? 5.2 : 2.1);
+        dome.scale.set(ds, ds * (fx.kind === 'bonk' ? 0.65 : 1), ds);
+      }
+      const spinA = fx.group.getObjectByName('spinA');
+      if (spinA) {
+        spinA.rotation.z += dt * 4.5;
+        spinA.position.y = 0.85 + pct * 1.1;
+      }
+      const spinB = fx.group.getObjectByName('spinB');
+      if (spinB) {
+        spinB.rotation.z -= dt * 6.0;
+        spinB.position.y = 1.45 - pct * 0.55;
+      }
+
+      for (const mote of fx.motes) {
+        const baseA = (mote.userData.angle as number) || 0;
+        const baseR = (mote.userData.radius as number) || 1;
+        if (fx.kind === 'speed') {
+          mote.rotation.z += dt * 8.5;
+          mote.position.y += dt * 1.45;
+          const s = 1 + pct * 1.8;
+          mote.scale.set(s, s, 1);
+        } else if (fx.kind === 'stun') {
+          const r = baseR + pct * 4.6;
+          mote.position.x = Math.cos(baseA) * r;
+          mote.position.z = Math.sin(baseA) * r;
+        } else if (fx.kind === 'bonk') {
+          const r = baseR + pct * 2.2;
+          mote.position.x = Math.cos(baseA) * r;
+          mote.position.z = Math.sin(baseA) * r;
+          mote.position.y = 1.15 + Math.sin(pct * Math.PI) * 0.65;
+          mote.rotation.y += dt * 9;
+        } else {
+          const spinAng = baseA + pct * Math.PI * 1.6;
+          const r = baseR + pct * 1.25;
+          mote.position.x = Math.cos(spinAng) * r;
+          mote.position.z = Math.sin(spinAng) * r;
+          mote.position.y += dt * 1.65;
+          mote.rotation.y += dt * 4.2;
+        }
+      }
+
+      fx.group.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh && mesh.material) {
+          const mat = mesh.material as THREE.MeshBasicMaterial;
+          if (typeof mat.opacity === 'number') {
+            mat.opacity = Math.min(mat.opacity, fade * 0.92);
+          }
+        }
+      });
+
       if (fx.age >= fx.maxAge) {
-        this.worldGroup.remove(fx.ring, fx.pillar);
-        fx.ring.geometry.dispose();
-        (fx.ring.material as THREE.Material).dispose();
-        fx.pillar.geometry.dispose();
-        (fx.pillar.material as THREE.Material).dispose();
+        this.worldGroup.remove(fx.group);
+        fx.group.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.isMesh) {
+            mesh.geometry?.dispose();
+            (mesh.material as THREE.Material)?.dispose();
+          }
+        });
         this.activeVfx.splice(i, 1);
       }
     }
@@ -2182,6 +2395,7 @@ export class HorrorScene {
           isDowned: p.status === 'downed',
           isChaired: p.status === 'chaired',
           isChanneling: Boolean(p.actionLabel) && entry.smoothSpeed < 0.35,
+          isCastingSkill: this.skillCastTimers.has(p.id),
           flashlightOn: p.flashlightOn,
           speedBoosted: p.speedBoostTimer > 0,
           time: tSec,
@@ -2235,6 +2449,39 @@ export class HorrorScene {
 
     const local = this.roomState.players.find((p) => p.id === this.localId);
     if (!local) return;
+
+    // GLOBAL "TIME'S UP — YOU ALL GET KILLED" JUMPSCARE CINEMATIC (overrides all views for every player!)
+    if (this.timeoutJumpscareTimer > 0) {
+      this.timeoutJumpscareTimer = Math.max(0, this.timeoutJumpscareTimer - dt);
+      this.flashlight.intensity = 0;
+      if (this.chairFocusLight) this.chairFocusLight.intensity = 0;
+
+      const cx = this.camera.position.x;
+      const cz = this.camera.position.z;
+      const faceDist = 0.88 + Math.sin(nowMs * 0.045) * 0.09;
+      const fx = cx - Math.sin(this.yaw) * faceDist;
+      const fz = cz - Math.cos(this.yaw) * faceDist;
+      if (this.creatureMesh) {
+        this.creatureMesh.visible = true;
+        this.creatureMesh.position.set(fx, 0, fz);
+        this.creatureMesh.rotation.y = Math.atan2(cx - fx, cz - fz);
+        const armR = this.creatureMesh.getObjectByName('armR');
+        const armL = this.creatureMesh.getObjectByName('armL');
+        if (armR) armR.rotation.x = -1.85 + Math.sin(nowMs * 0.05) * 0.35;
+        if (armL) armL.rotation.x = -1.85 - Math.sin(nowMs * 0.05) * 0.35;
+      }
+      const shakeX = (Math.random() - 0.5) * 0.14;
+      const shakeY = (Math.random() - 0.5) * 0.12;
+      this.camera.position.set(cx + shakeX * 0.25, 2.08 + shakeY * 0.25, cz);
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.set(0.06 + shakeY * 0.55, this.yaw + shakeX * 0.55, shakeX * 0.35);
+      if (this.jumpscareLight) {
+        this.jumpscareLight.color.setHex(Math.sin(nowMs * 0.08) > 0 ? 0xff4444 : 0xfff0f0);
+        this.jumpscareLight.intensity = Math.sin(nowMs * 0.09) > 0 ? 14 : 6;
+      }
+      this.callbacks.onPromptChange(null);
+      return;
+    }
 
     if (local.status === 'chaired' || local.status === 'eliminated') {
       this.flashlight.intensity = 0;
@@ -2331,6 +2578,19 @@ export class HorrorScene {
       } else {
         if (this.jumpscareLight) this.jumpscareLight.intensity = 0;
         if (local.status === 'chaired') {
+          if (this.lastSpectateLabel !== null) {
+            this.lastSpectateLabel = null;
+            this.callbacks.onSpectateTargetChange?.(null);
+          }
+          // Warm overhead Blood Chair spotlight showing YOUR tied character & ropes clearly in the dark!
+          if (this.chairFocusLight) {
+            this.chairFocusLight.position.set(
+              local.x + Math.sin(this.yaw) * 0.55,
+              2.65,
+              local.z + Math.cos(this.yaw) * 0.55
+            );
+            this.chairFocusLight.intensity = 3.6;
+          }
           if (this.localPlayerMesh) {
             this.localPlayerMesh.visible = true;
             this.localPlayerMesh.position.set(local.x, 0.25, local.z);
@@ -2351,25 +2611,85 @@ export class HorrorScene {
               dt
             );
           }
-          this.camera.position.lerp(
-            new THREE.Vector3(local.x + Math.sin(this.yaw) * 2.4, 1.9, local.z + Math.cos(this.yaw) * 2.4),
-            0.15
-          );
-          this.camera.rotation.order = 'YXZ';
-          this.camera.rotation.set(this.pitch, this.yaw, 0);
+          const chairCamX = local.x + Math.sin(this.yaw) * 2.4;
+          const chairCamZ = local.z + Math.cos(this.yaw) * 2.4;
+          this.tmpVec.set(chairCamX, 1.9, chairCamZ);
+          this.camera.position.lerp(this.tmpVec, Math.min(1, dt * 8));
+          this.camera.lookAt(local.x, 1.15, local.z);
         } else {
+          if (this.chairFocusLight) this.chairFocusLight.intensity = 0;
           if (this.localPlayerMesh) this.localPlayerMesh.visible = false;
-          const alive = this.roomState.players.filter((p) => p.status === 'alive' || p.status === 'downed');
+          const alive = this.roomState.players.filter(
+            (p) => p.id !== this.localId && (p.status === 'alive' || p.status === 'downed' || p.status === 'chaired')
+          );
           if (alive.length > 0) {
             const target = alive[this.spectateIndex % alive.length];
-            this.camera.position.lerp(new THREE.Vector3(target.x, 1.75, target.z), 0.25);
-            this.camera.rotation.order = 'YXZ';
-            this.camera.rotation.set(target.pitch, target.yaw, 0);
+            const cleanName = target.name.replace(' [AI]', '');
+            const label = `${cleanName} (${SURVIVOR_ROLES[target.role].title})`;
+            if (this.lastSpectateLabel !== label) {
+              this.lastSpectateLabel = label;
+              this.callbacks.onSpectateTargetChange?.(label);
+            }
+
+            // Smooth 3rd-person behind-the-shoulder spectator POV (uses interpolated ally mesh + wall safety!)
+            const meshEntry = this.playerMeshes.get(target.id);
+            const tx = meshEntry ? meshEntry.group.position.x : target.x;
+            const tz = meshEntry ? meshEntry.group.position.z : target.z;
+            const allyYaw = meshEntry ? meshEntry.group.rotation.y : target.yaw;
+
+            let yawDiff = allyYaw - this.targetYaw;
+            while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+            while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+            this.targetYaw += yawDiff * Math.min(1, dt * 4.5);
+
+            const backD = target.status === 'downed' ? 2.3 : 2.75;
+            const desX = tx + Math.sin(this.yaw) * backD;
+            const desZ = tz + Math.cos(this.yaw) * backD;
+            let safeX = tx;
+            let safeZ = tz;
+            for (let s = 1; s <= 10; s++) {
+              const f = s / 10;
+              const px = tx + (desX - tx) * f;
+              const pz = tz + (desZ - tz) * f;
+              if (isWalkable(this.map, px, pz, 0.25, this.roomState.doors)) {
+                safeX = px;
+                safeZ = pz;
+              } else {
+                break;
+              }
+            }
+            const specCamY = target.status === 'downed' ? 1.35 : 2.15;
+            this.tmpVec.set(safeX, specCamY, safeZ);
+            if (this.camera.position.distanceToSquared(this.tmpVec) > 64) {
+              this.camera.position.copy(this.tmpVec);
+            } else {
+              this.camera.position.lerp(this.tmpVec, Math.min(1, dt * 10));
+            }
+            this.camera.up.set(0, 1, 0);
+            this.camera.lookAt(tx, target.status === 'downed' ? 0.65 : 1.35, tz);
+
+            // Project the spectated ally's flashlight ahead of them so you can clearly see where they go!
+            if (target.flashlightOn && target.status === 'alive') {
+              const fdx = -Math.sin(allyYaw);
+              const fdz = -Math.cos(allyYaw);
+              this.flashlight.intensity = 7.5;
+              this.flashlight.position.set(tx + fdx * 0.65, 1.35, tz + fdz * 0.65);
+              this.flashlightTarget.position.set(tx + fdx * 14, 0.9, tz + fdz * 14);
+              this.flashlightTarget.updateMatrixWorld();
+            } else {
+              this.flashlight.intensity = 0;
+            }
           }
         }
       }
       this.callbacks.onPromptChange(null);
       return;
+    }
+
+    if (this.chairFocusLight) this.chairFocusLight.intensity = 0;
+    if (this.lastSpectateLabel !== null) {
+      this.lastSpectateLabel = null;
+      this.callbacks.onSpectateTargetChange?.(null);
     }
 
     if (local.status === 'escaped') {
@@ -2467,8 +2787,8 @@ export class HorrorScene {
     const speed = baseSpeed * hitBoost * speedBoost * supportAura * terrainMult;
 
     // Subtle kinetic FOV widen when speed-boosted by Support or post-bonk burst!
-    const targetFov = local.speedBoostTimer > 0 || local.hitBoostTimer > 0 ? 80 : 74;
-    if (Math.abs(this.camera.fov - targetFov) > 0.1) {
+    const targetFov = local.speedBoostTimer > 0 || local.hitBoostTimer > 0 ? 80 : isRunning ? 76.5 : 74;
+    if (Math.abs(this.camera.fov - targetFov) > 0.08) {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 8);
       this.camera.updateProjectionMatrix();
     }
@@ -2476,25 +2796,27 @@ export class HorrorScene {
     const targetEyeY = isDowned ? 0.55 : isCrouching ? 1.12 : 1.65;
     this.currentEyeHeight += (targetEyeY - this.currentEyeHeight) * Math.min(1, dt * 10);
 
-    // Smooth damped velocity & Identity V-style free-orbit movement (character turns toward movement direction!)
+    // Smooth damped velocity, analog joystick speed scaling & athletic turn banking!
     let targetVX = 0;
     let targetVZ = 0;
+    let turnDiff = 0;
     if (isMoving) {
-      const nf = moveForward / Math.max(1, len);
-      const nr = moveRight / Math.max(1, len);
+      const analogScale = Math.min(1, len);
+      const nf = (moveForward / len) * analogScale;
+      const nr = (moveRight / len) * analogScale;
       const sin = Math.sin(this.yaw);
       const cos = Math.cos(this.yaw);
       targetVX = (-sin * nf + cos * nr) * speed;
       targetVZ = (-cos * nf - sin * nr) * speed;
 
-      // Smoothly rotate character to face the direction of travel (so pressing S turns them toward you!)
       const desiredCharYaw = Math.atan2(-targetVX, -targetVZ);
       let diff = desiredCharYaw - this.characterYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
+      turnDiff = diff;
       this.characterYaw += diff * Math.min(1, dt * 12);
 
-      this.headBobPhase += dt * (isCrouching ? 5 : isRunning ? 13 : 8.5) * terrainMult;
+      this.headBobPhase += dt * (isCrouching ? 5 : isRunning ? 13 : 8.5) * terrainMult * analogScale;
       if (!isCrouching) {
         this.footstepTimer -= dt;
         if (this.footstepTimer <= 0) {
@@ -2505,6 +2827,7 @@ export class HorrorScene {
     } else {
       this.headBobPhase = 0;
     }
+    this.characterTurnBank += (Math.max(-1, Math.min(1, turnDiff * 1.4)) - this.characterTurnBank) * Math.min(1, dt * 10);
 
     const damping = Math.min(1, dt * 14);
     this.velX += (targetVX - this.velX) * damping;
@@ -2536,6 +2859,8 @@ export class HorrorScene {
           isDowned,
           isChaired: false,
           isChanneling: Boolean(local.actionLabel) && curSpeed < 0.25,
+          isCastingSkill: this.skillCastTimers.has(local.id),
+          turnBank: this.characterTurnBank,
           flashlightOn: this.flashlightOn && !isDowned,
           speedBoosted: local.speedBoostTimer > 0,
           time: tSec,

@@ -21,6 +21,8 @@ export interface SurvivorAnimParams {
   isDowned: boolean; // status === 'downed' (knockdown crawl)
   isChaired: boolean; // status === 'chaired'
   isChanneling: boolean; // cleansing shrine / reviving / unlocking gate
+  isCastingSkill?: boolean; // energetic prayer/cast pose on [Q]
+  turnBank?: number; // -1..1 lean into turns while running
   flashlightOn: boolean;
   speedBoosted: boolean;
   time: number;
@@ -676,6 +678,19 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     shinLPitch = -1.35;
     legRPitch = 1.35;
     shinRPitch = -1.35;
+  } else if (p.isCastingSkill) {
+    // Dramatic raised-arm prayer / role skill cast pose!
+    const pulse = Math.sin(p.time * 16) * 0.08;
+    bodyY = 0.03 + Math.abs(pulse) * 0.4;
+    torsoPitch = -0.14;
+    armLPitch = 2.45 + pulse;
+    forearmLPitch = 0.35;
+    armRPitch = 2.35 - pulse;
+    forearmRPitch = 0.25;
+    legLPitch = 0.14;
+    shinLPitch = -0.18;
+    legRPitch = -0.14;
+    shinRPitch = -0.12;
   } else if (p.isChanneling) {
     // Cleansing Shrine / Unlocking Gate / Reviving Teammate rhythmic two-hand motion!
     const work = Math.sin(p.time * 6.8);
@@ -692,14 +707,17 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
   } else {
     // Standing / Walking / Sprinting / Crouching / Injured Limp
     const strideAmp = !moving ? 0 : p.isCrouching ? 0.42 : p.isRunning ? 0.78 : 0.48;
-    const bounce = moving ? Math.abs(sinP) * (p.isRunning ? 0.055 : 0.025) : Math.sin(p.time * 2.2) * 0.012;
+    const bounce = moving ? Math.abs(sinP) * (p.isRunning ? 0.055 : 0.025) : Math.sin(p.time * 2.4) * 0.016;
 
     bodyY = (p.isCrouching ? -0.26 : 0) + bounce;
-    torsoPitch = p.isCrouching ? 0.28 : p.isRunning ? 0.18 : moving ? 0.06 : 0.01;
+    torsoPitch = p.isCrouching ? 0.28 : p.isRunning ? 0.18 : moving ? 0.06 : 0.015;
+    // Smooth athletic turn-banking lean when turning while running!
+    const bank = Math.max(-1, Math.min(1, p.turnBank ?? 0));
+    torsoRoll = moving ? bank * (p.isRunning ? 0.16 : 0.08) : 0;
     if (p.isInjured) {
       // Injured 1/2 Heart limp: tilted torso + left arm clutching ribs
       torsoPitch += 0.14;
-      torsoRoll = 0.12 + (moving ? Math.max(0, sinP) * 0.08 : 0);
+      torsoRoll += 0.12 + (moving ? Math.max(0, sinP) * 0.08 : 0);
     }
 
     legLPitch = sinP * strideAmp;

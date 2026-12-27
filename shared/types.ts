@@ -220,7 +220,8 @@ export interface GameEventPayload {
     | 'creature_repelled'
     | 'skill_used'
     | 'trap_triggered'
-    | 'mimic_reveal';
+    | 'mimic_reveal'
+    | 'time_up';
   x?: number;
   z?: number;
   message?: string;
@@ -238,6 +239,7 @@ export interface RoomStatePayload {
   mapSeed: number;
   roundDuration: number;
   timeRemaining: number;
+  endedByTimeout?: boolean;
   readyCount?: number;
   humanTotal?: number;
   powerOutage: boolean;
