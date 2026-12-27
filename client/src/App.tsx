@@ -326,6 +326,8 @@ export const App: React.FC = () => {
               } else {
                 soundEngine.setMusicMode('gameplay');
                 voiceChatRef.current?.unlockAudio();
+                // Always run Bible verse speech listening in-game (works independently of Team Mic ON/OFF!)
+                voiceRef.current?.start();
                 setLoadingState(null);
               }
             })();
@@ -343,6 +345,7 @@ export const App: React.FC = () => {
             if (prevPhaseRef.current === 'loading') {
               soundEngine.setMusicMode('gameplay');
               voiceChatRef.current?.unlockAudio();
+              voiceRef.current?.start();
               setLoadingState(null);
             }
             sceneRef.current?.syncState(nextRoom, myId);
@@ -739,15 +742,20 @@ export const App: React.FC = () => {
     vc.unlockAudio();
     if (vc.isMicEnabled()) {
       vc.disableMic();
-      voiceRef.current?.stop();
       setVoiceMicOn(false);
-      showBanner('Mic Muted (you can still hear teammates)');
+      // Keep Bible verse listening alive even when Team Voice Mic is turned OFF!
+      if (latestRoomRef.current?.phase === 'playing' && !voiceRef.current?.isActive() && !voiceRef.current?.isDenied()) {
+        voiceRef.current?.start();
+      }
+      showBanner('Team Mic Muted (you can still hear teammates & recite verses)');
       return;
     }
     const res = await vc.enableMic();
     if (res.ok) {
       setVoiceMicOn(true);
-      voiceRef.current?.start();
+      if (latestRoomRef.current?.phase === 'playing' && !voiceRef.current?.isActive()) {
+        voiceRef.current?.start();
+      }
       showBanner('Team Voice Mic ON — Teammates can hear you!');
     } else {
       setVoiceMicOn(false);
@@ -767,11 +775,25 @@ export const App: React.FC = () => {
   const isPlaying = room?.phase === 'playing' || room?.phase === 'loading';
   const isEnded = room?.phase === 'ended';
 
+  const unlockMediaAndVerseSpeech = () => {
+    voiceChatRef.current?.unlockAudio();
+    // On mobile browsers, SpeechRecognition requires a user gesture to start — ensure it starts on first tap in-game!
+    if (
+      latestRoomRef.current?.phase === 'playing' &&
+      voiceRef.current &&
+      !voiceRef.current.isActive() &&
+      !voiceRef.current.isDenied() &&
+      voiceRef.current.isSupported()
+    ) {
+      voiceRef.current.start();
+    }
+  };
+
   return (
     <div
       className="relative w-full h-full overflow-hidden bg-[#050507]"
-      onPointerDown={() => voiceChatRef.current?.unlockAudio()}
-      onTouchStart={() => voiceChatRef.current?.unlockAudio()}
+      onPointerDown={unlockMediaAndVerseSpeech}
+      onTouchStart={unlockMediaAndVerseSpeech}
     >
       {/* 3D WebGL Canvas Mount */}
       <div

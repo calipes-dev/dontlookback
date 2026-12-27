@@ -1008,13 +1008,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Live Bible Verse Scripture Panel */}
+      {/* Live Bible Verse Scripture Panel (Works via Voice OR Tap-to-Recite whether Mic is ON or OFF!) */}
       {activeVerse && local?.status === 'alive' && (
         <div
-          className={`absolute left-1/2 -translate-x-1/2 z-20 bg-[#0b0a0c]/92 border border-zinc-700/75 border-t-2 border-t-amber-500/90 backdrop-blur-md shadow-[0_16px_50px_rgba(0,0,0,0.92)] ${
+          className={`absolute left-1/2 -translate-x-1/2 z-20 bg-[#0b0a0c]/92 border border-zinc-700/75 border-t-2 border-t-amber-500/90 shadow-[0_16px_50px_rgba(0,0,0,0.92)] ${
             isMobile
-              ? 'bottom-3 w-[52%] max-w-[340px] px-3 py-2'
-              : 'bottom-24 w-[92%] max-w-2xl px-5 py-3.5'
+              ? 'bottom-2.5 w-[56%] max-w-[360px] px-2.5 py-2'
+              : 'bottom-24 w-[92%] max-w-2xl px-5 py-3.5 backdrop-blur-md'
           }`}
         >
           <div className="flex items-center justify-between mb-1 pb-0.5 border-b border-zinc-800 gap-2">
@@ -1025,7 +1025,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             >
               <BookOpen className="w-3 h-3 shrink-0" />
               <span className="truncate">
-                {isMobile ? activeVerse.reference : `Speak Aloud (+35% Shrine / Repel Entity) • ${activeVerse.reference}`}
+                {isMobile
+                  ? `${activeVerse.reference} • Speak or Tap`
+                  : `Speak Aloud (+22% Shrine / Repel Entity) • ${activeVerse.reference}`}
               </span>
             </div>
             {lastHeardWord && (
@@ -1036,8 +1038,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
 
           <p
-            className={`font-horror text-center leading-snug tracking-wide py-0.5 ${
-              isMobile ? 'text-[11px]' : 'text-sm sm:text-base leading-relaxed'
+            onTouchStart={
+              isMobile && onTapReciteWord
+                ? (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onTapReciteWord();
+                  }
+                : undefined
+            }
+            className={`font-horror text-center leading-snug tracking-wide py-0.5 select-none ${
+              isMobile ? 'pointer-events-auto text-[11px]' : 'text-sm sm:text-base leading-relaxed'
             }`}
           >
             {verseWords.map((word, idx) => {
@@ -1063,24 +1074,37 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </p>
 
           <div className="mt-1.5 flex items-center gap-2">
-            <div className="flex-1 h-1 bg-zinc-900 overflow-hidden">
+            <div className="flex-1 h-1.5 bg-zinc-900 overflow-hidden rounded-full">
               <div
-                className="h-full bg-amber-400 transition-all duration-200"
+                className="h-full bg-amber-400 transition-all duration-150"
                 style={{
                   width: `${verseWords.length ? Math.round((verseMatchedCount / verseWords.length) * 100) : 0}%`,
                 }}
               />
             </div>
-            {(micStatus === 'unsupported' || micStatus === 'denied') && onTapReciteWord && (
+            {onTapReciteWord && (isMobile || micStatus !== 'listening') && (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onTapReciteWord();
-                }}
-                className="pointer-events-auto shrink-0 px-2.5 py-1 rounded bg-amber-500/90 hover:bg-amber-400 text-zinc-950 font-bold text-[10px] uppercase tracking-wider active:scale-95"
+                onTouchStart={
+                  isMobile
+                    ? (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onTapReciteWord();
+                      }
+                    : undefined
+                }
+                onClick={
+                  !isMobile
+                    ? (e) => {
+                        e.stopPropagation();
+                        onTapReciteWord();
+                      }
+                    : undefined
+                }
+                className="pointer-events-auto shrink-0 px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-[10px] uppercase tracking-wider active:scale-95 transition select-none cursor-pointer shadow"
               >
-                Recite Word
+                Recite: {verseWords[verseMatchedCount] || 'Amen'}
               </button>
             )}
           </div>

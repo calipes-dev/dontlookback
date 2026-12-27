@@ -51,6 +51,58 @@ const isMobileSpeechEnv = (): boolean => {
   );
 };
 
+const COMMON_HOMOPHONES: Record<string, string[]> = {
+  the: ['thee', 'da', 'de'],
+  thee: ['the', 'see', 'tea'],
+  thy: ['die', 'my', 'thigh', 'tie'],
+  thou: ['now', 'how', 'though'],
+  whom: ['who', 'home', 'room', 'womb'],
+  shall: ['shell', 'show', 'shalt'],
+  lord: ['word', 'laud', 'board'],
+  fear: ['here', 'hear', 'for', 'near'],
+  no: ['know', 'now'],
+  rod: ['road', 'rot', 'red'],
+  staff: ['stuff', 'staph'],
+  dread: ['dead', 'red', 'bread'],
+  walk: ['work', 'woke'],
+  through: ['threw', 'true', 'to'],
+  valley: ['vally', 'rally', 'alley'],
+  shadow: ['shadows', 'shallow'],
+  death: ['deaf', 'debt', 'desk'],
+  evil: ['eagles', 'even', 'able'],
+  with: ['width', 'will'],
+  art: ['are', 'heart'],
+  me: ['my', 'be'],
+  light: ['like', 'night', 'right'],
+  my: ['by', 'might'],
+  i: ['eye', 'aye', 'hi'],
+  in: ['and', 'on'],
+  of: ['off', 'have'],
+  unto: ['into', 'onto', 'to'],
+  ye: ['he', 'you', 'yeah'],
+};
+
+function wordsMatch(heard: string, expected: string): boolean {
+  if (!heard || !expected) return false;
+  if (heard === expected) return true;
+  const alts = COMMON_HOMOPHONES[expected];
+  if (alts && alts.includes(heard)) return true;
+  // Forgiving plural / 1-char typo tolerance for longer words (>= 5 chars)
+  if (expected.length >= 5) {
+    if (heard === `${expected}s` || `${heard}s` === expected) return true;
+    if (Math.abs(heard.length - expected.length) <= 1) {
+      let diff = 0;
+      const len = Math.max(heard.length, expected.length);
+      for (let i = 0; i < len; i++) {
+        if (heard[i] !== expected[i]) diff++;
+        if (diff > 1) break;
+      }
+      if (diff <= 1) return true;
+    }
+  }
+  return false;
+}
+
 export class ScriptureVoiceEngine {
   private recognition: SpeechRecognitionLike | null = null;
   private stream: MediaStream | null = null;
@@ -60,10 +112,11 @@ export class ScriptureVoiceEngine {
   private restartTimer: number | null = null;
   private levelDecayTimer: number | null = null;
   private active = false;
+  private denied = false;
   private currentVerse: BibleVerse | null = null;
   private expectedWords: string[] = [];
   private matchedCount = 0;
-  private processedTokenCount = 0;
+  private lastTranscriptNorm = '';
   private callbacks: ScriptureCallbacks;
 
   constructor(callbacks: ScriptureCallbacks) {
@@ -87,16 +140,20 @@ export class ScriptureVoiceEngine {
     return this.active;
   }
 
+  public isDenied(): boolean {
+    return this.denied;
+  }
+
   public setVerse(verse: BibleVerse | null): void {
     if (this.currentVerse?.id === verse?.id) return;
     this.currentVerse = verse;
     this.expectedWords = verse ? verse.text.split(/\s+/).map(normalizeWord).filter(Boolean) : [];
     this.matchedCount = 0;
-    this.processedTokenCount = 0;
+    this.lastTranscriptNorm = '';
     this.callbacks.onProgress(0, '', false);
   }
 
-  /** Fallback for mobile browsers without Web Speech API (e.g. Firefox Mobile / in-app WebView) */
+  /** Direct word-by-word tap recitation (always works on Mobile & Desktop — Mic ON or OFF!) */
   public advanceWordByTap(): void {
     if (!this.currentVerse || this.expectedWords.length === 0) return;
     const nextWord = this.expectedWords[this.matchedCount] ?? '';
@@ -106,7 +163,7 @@ export class ScriptureVoiceEngine {
     if (this.matchedCount >= this.expectedWords.length) {
       const doneId = this.currentVerse.id;
       this.matchedCount = 0;
-      this.processedTokenCount = 0;
+      this.lastTranscriptNorm = '';
       this.callbacks.onComplete(doneId);
     }
   }
@@ -180,98 +237,87 @@ export class ScriptureVoiceEngine {
       this.pulseMicActivity(0.9);
       if (!this.currentVerse || this.expectedWords.length === 0) return;
 
-      // Evaluate primary transcript + alternatives for forgiving mobile microphone matching
+      // Collect primary transcript tokens AND all alternative tokens from the latest results
+      // (Handles Android Chrome & iOS Safari interim transcript rewrites cleanly without ever skipping words!)
       const primaryParts: string[] = [];
-      const altTokensAtEnd: string[] = [];
+      const recentAltTokens: string[] = [];
 
+      const startIdx = Math.max(0, ev.resultIndex);
       for (let i = 0; i < ev.results.length; i++) {
         const res = ev.results[i];
         if (res?.[0]?.transcript) {
           primaryParts.push(res[0].transcript);
         }
-        if (i === ev.results.length - 1 && res) {
+        if (i >= startIdx && res) {
           const altCount = Math.min(3, res.length || 1);
           for (let a = 1; a < altCount; a++) {
             const altStr = res[a]?.transcript ?? '';
             const toks = altStr.trim().split(/\s+/).map(normalizeWord).filter(Boolean);
-            if (toks.length > 0) altTokensAtEnd.push(...toks.slice(-2));
+            if (toks.length > 0) recentAltTokens.push(...toks);
           }
         }
       }
 
-      const tokens = primaryParts
+      const fullTokens = primaryParts
         .join(' ')
         .trim()
         .split(/\s+/)
         .map(normalizeWord)
         .filter(Boolean);
 
-      const expected = this.expectedWords[this.matchedCount];
+      if (fullTokens.length === 0) return;
 
-      if (tokens.length <= this.processedTokenCount) {
-        const lastTok = tokens[tokens.length - 1] ?? '';
-        const matchedViaAlt = altTokensAtEnd.includes(expected);
-        if ((lastTok && lastTok === expected) || matchedViaAlt) {
-          const matchedWord = matchedViaAlt ? expected : lastTok;
+      const joinedNorm = fullTokens.join(' ');
+      if (joinedNorm === this.lastTranscriptNorm) return;
+      this.lastTranscriptNorm = joinedNorm;
+
+      // Scan the recent spoken window sequentially to advance matchedCount cleanly
+      const windowTokens = fullTokens.slice(Math.max(0, fullTokens.length - 10));
+      let advanced = false;
+      for (const tok of windowTokens) {
+        if (this.matchedCount >= this.expectedWords.length) break;
+        const curExpected = this.expectedWords[this.matchedCount];
+        if (wordsMatch(tok, curExpected)) {
           this.matchedCount++;
-          this.processedTokenCount = tokens.length;
-          this.callbacks.onProgress(this.matchedCount, matchedWord, false);
-          if (this.matchedCount >= this.expectedWords.length) {
-            const doneId = this.currentVerse.id;
-            this.matchedCount = 0;
-            this.processedTokenCount = 0;
-            this.callbacks.onComplete(doneId);
-          }
+          advanced = true;
         }
+      }
+
+      // Also check recognition alternatives for the current expected word
+      if (this.matchedCount < this.expectedWords.length && recentAltTokens.length > 0) {
+        const curExpected = this.expectedWords[this.matchedCount];
+        if (recentAltTokens.some((alt) => wordsMatch(alt, curExpected))) {
+          this.matchedCount++;
+          advanced = true;
+        }
+      }
+
+      const lastWord = fullTokens[fullTokens.length - 1] ?? '';
+      if (this.matchedCount >= this.expectedWords.length) {
+        const doneId = this.currentVerse.id;
+        this.matchedCount = 0;
+        this.lastTranscriptNorm = '';
+        this.callbacks.onProgress(this.expectedWords.length, lastWord, false);
+        this.callbacks.onComplete(doneId);
         return;
       }
 
-      let mismatch = false;
-      let lastWord = '';
-      for (let i = this.processedTokenCount; i < tokens.length; i++) {
-        const tok = tokens[i];
-        lastWord = tok;
-        if (this.matchedCount < this.expectedWords.length) {
-          const curExpected = this.expectedWords[this.matchedCount];
-          if (
-            tok === curExpected ||
-            (i === tokens.length - 1 && altTokensAtEnd.includes(curExpected))
-          ) {
-            this.matchedCount++;
-            mismatch = false;
-            if (this.matchedCount >= this.expectedWords.length) {
-              this.processedTokenCount = i + 1;
-              const doneId = this.currentVerse.id;
-              this.matchedCount = 0;
-              this.processedTokenCount = 0;
-              this.callbacks.onProgress(this.expectedWords.length, curExpected, false);
-              this.callbacks.onComplete(doneId);
-              return;
-            }
-          } else if (
-            this.matchedCount === 0 ||
-            tok !== this.expectedWords[this.matchedCount - 1]
-          ) {
-            mismatch = true;
-          }
-        }
-      }
-      this.processedTokenCount = tokens.length;
-      this.callbacks.onProgress(this.matchedCount, lastWord, mismatch);
+      this.callbacks.onProgress(this.matchedCount, lastWord, !advanced);
     };
 
     rec.onerror = (ev) => {
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         this.active = false;
+        this.denied = true;
         this.callbacks.onStatusChange('denied');
-      } else if (ev.error === 'audio-capture') {
-        // Retry with a slight delay if another audio focus transition just completed
-        this.scheduleRestart(Ctor, mobile, 500);
+      } else if (ev.error === 'audio-capture' || ev.error === 'aborted' || ev.error === 'network') {
+        // Retry with a gentle delay if another audio focus transition occurred
+        this.scheduleRestart(Ctor, mobile, 650);
       }
     };
 
     rec.onend = () => {
-      this.processedTokenCount = 0;
+      this.lastTranscriptNorm = '';
       if (this.active) {
         this.scheduleRestart(Ctor, mobile, mobile ? 260 : 120);
       }
