@@ -58,6 +58,7 @@ interface SceneCallbacks {
   onInteract: () => void;
   onStopInteract?: () => void;
   onUseSkill: () => void;
+  onToggleMic?: () => void;
   onFlashlightBlind?: () => void;
   onPromptChange: (prompt: string | null) => void;
   onFlashlightChange: (on: boolean) => void;
@@ -2093,6 +2094,8 @@ export class HorrorScene {
       this.callbacks.onInteract();
     } else if (code === 'KeyQ') {
       this.callbacks.onUseSkill();
+    } else if (code === 'KeyV') {
+      this.callbacks.onToggleMic?.();
     } else if (code === 'KeyF' || code === 'Digit1') {
       this.toggleFlashlight();
     } else if (code === 'Digit5') {
@@ -3380,11 +3383,11 @@ export class HorrorScene {
       }
     }
 
-    // 6. Doors (Hold to open / close)
+    // 6. Doors (instant single press E / tap Hand!)
     for (const door of this.roomState.doors) {
       const dc = gridToWorld(door.gx, door.gz);
       if (Math.hypot(dc.x - this.pos.x, dc.z - this.pos.z) < 2.6) {
-        return door.isOpen ? '[HOLD E] Close Door' : '[HOLD E] Open Door';
+        return door.isOpen ? '[E] Close Door' : '[E] Open Door';
       }
     }
 

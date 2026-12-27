@@ -361,7 +361,12 @@ export class GameClient {
   }
 
   private async handleGuestHostSignal(sig: any): Promise<void> {
-    if (!this.guestPc || !sig) return;
+    if (!sig) return;
+    if (sig.type === 'voice_sig' && sig.from && sig.payload) {
+      this.callbacks.onVoiceSignal?.(String(sig.from), sig.payload);
+      return;
+    }
+    if (!this.guestPc) return;
     try {
       if (sig.type === 'rtc_answer' && sig.sdp && !this.guestPc.currentRemoteDescription) {
         await this.guestPc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
@@ -369,8 +374,6 @@ export class GameClient {
           await this.guestPc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
         }
         this.guestPendingIce = [];
-      } else if (sig.type === 'voice_sig' && sig.from && sig.payload) {
-        this.callbacks.onVoiceSignal?.(String(sig.from), sig.payload);
       } else if (sig.type === 'rtc_ice' && sig.candidate) {
         if (this.guestPc.remoteDescription) {
           await this.guestPc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});

@@ -149,6 +149,7 @@ export const App: React.FC = () => {
   // Scripture & Live Team Voice Chat state
   const voiceRef = useRef<ScriptureVoiceEngine | null>(null);
   const voiceChatRef = useRef<VoiceChatManager | null>(null);
+  const [voiceMicOn, setVoiceMicOn] = useState(false);
   const [speakingIds, setSpeakingIds] = useState<string[]>([]);
   const [activeVerse, setActiveVerse] = useState<BibleVerse | null>(null);
   const [verseMatchedCount, setVerseMatchedCount] = useState(0);
@@ -324,7 +325,7 @@ export const App: React.FC = () => {
                 client.clientReady();
               } else {
                 soundEngine.setMusicMode('gameplay');
-                voiceRef.current?.start();
+                voiceChatRef.current?.unlockAudio();
                 setLoadingState(null);
               }
             })();
@@ -341,7 +342,7 @@ export const App: React.FC = () => {
           } else if (nextRoom.phase === 'playing' && !loadingMapRef.current) {
             if (prevPhaseRef.current === 'loading') {
               soundEngine.setMusicMode('gameplay');
-              voiceRef.current?.start();
+              voiceChatRef.current?.unlockAudio();
               setLoadingState(null);
             }
             sceneRef.current?.syncState(nextRoom, myId);
@@ -555,6 +556,7 @@ export const App: React.FC = () => {
         setLoadingState(null);
         voiceRef.current?.stop();
         voiceChatRef.current?.disableMic();
+        setVoiceMicOn(false);
         voiceChatRef.current?.syncHumanPeers([]);
         activeVerseRef.current = null;
         setActiveVerse(null);
@@ -572,7 +574,8 @@ export const App: React.FC = () => {
 
     voiceChatRef.current = new VoiceChatManager(
       (toPeerId, payload) => client.sendVoiceSignal(toPeerId, payload),
-      (ids) => setSpeakingIds(ids)
+      (ids) => setSpeakingIds(ids),
+      (lvl) => setMicLevel(lvl)
     );
     voiceChatRef.current.setLocalId(client.getLocalId());
     voiceChatRef.current.setAudioOutput(settings.muted, settings.masterVolume);
@@ -583,6 +586,7 @@ export const App: React.FC = () => {
         onInteract: () => client.interact(),
         onStopInteract: () => client.stopInteract(),
         onUseSkill: () => client.useSkill(),
+        onToggleMic: () => void handleToggleVoiceMic(),
         onFlashlightBlind: () => client.triggerFlashlightBlind(),
         onPromptChange: (p) => setPrompt(p),
         onFlashlightChange: (on) => setFlashlightOn(on),
@@ -686,6 +690,7 @@ export const App: React.FC = () => {
     clientRef.current?.leaveRoom();
     voiceRef.current?.stop();
     voiceChatRef.current?.disableMic();
+    setVoiceMicOn(false);
     voiceChatRef.current?.syncHumanPeers([]);
     activeVerseRef.current = null;
     setActiveVerse(null);
@@ -728,6 +733,29 @@ export const App: React.FC = () => {
     setReconnectSession(null);
   };
 
+  const handleToggleVoiceMic = async () => {
+    const vc = voiceChatRef.current;
+    if (!vc) return;
+    vc.unlockAudio();
+    if (vc.isMicEnabled()) {
+      vc.disableMic();
+      voiceRef.current?.stop();
+      setVoiceMicOn(false);
+      showBanner('Mic Muted (you can still hear teammates)');
+      return;
+    }
+    const res = await vc.enableMic();
+    if (res.ok) {
+      setVoiceMicOn(true);
+      voiceRef.current?.start();
+      showBanner('Team Voice Mic ON — Teammates can hear you!');
+    } else {
+      setVoiceMicOn(false);
+      setMicStatus('denied');
+      showBanner(res.error || 'Allow microphone access in your browser.');
+    }
+  };
+
   const handleStartGame = (theme?: LocationTheme) => {
     clientRef.current?.startGame(theme);
   };
@@ -740,7 +768,11 @@ export const App: React.FC = () => {
   const isEnded = room?.phase === 'ended';
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#050507]">
+    <div
+      className="relative w-full h-full overflow-hidden bg-[#050507]"
+      onPointerDown={() => voiceChatRef.current?.unlockAudio()}
+      onTouchStart={() => voiceChatRef.current?.unlockAudio()}
+    >
       {/* 3D WebGL Canvas Mount */}
       <div
         ref={mountRef}
@@ -798,6 +830,8 @@ export const App: React.FC = () => {
           onlineCount={onlineCount}
           busy={lobbyBusy}
           error={lobbyError}
+          voiceMicOn={voiceMicOn}
+          onToggleMic={() => void handleToggleVoiceMic()}
           onFindMatch={handleFindMatch}
           onCreateRoom={() => handleCreateRoom(false)}
           onQuickPlay={(theme, role) => handleCreateRoom(true, theme, role)}
@@ -840,19 +874,11 @@ export const App: React.FC = () => {
           lastHeardWord={lastHeardWord}
           micStatus={micStatus}
           micLevel={micLevel}
+          voiceMicOn={voiceMicOn}
           timeUpJumpscare={timeUpJumpscare}
           spectateLabel={spectateLabel}
           speakingIds={speakingIds}
-          onEnableMic={() => {
-            const wasActive = voiceRef.current?.isActive() ?? false;
-            if (wasActive) {
-              voiceRef.current?.stop();
-              voiceChatRef.current?.disableMic();
-            } else {
-              voiceRef.current?.start();
-              void voiceChatRef.current?.enableMic();
-            }
-          }}
+          onEnableMic={() => void handleToggleVoiceMic()}
           onTapReciteWord={() => voiceRef.current?.advanceWordByTap()}
           onSkillCheck={(outcome) => clientRef.current?.submitSkillCheck(outcome)}
           onRequestLock={() => sceneRef.current?.requestPointerLock()}

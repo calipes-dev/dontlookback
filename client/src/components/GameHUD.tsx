@@ -48,6 +48,7 @@ interface GameHUDProps {
   lastHeardWord: string;
   micStatus: 'off' | 'listening' | 'denied' | 'unsupported';
   micLevel: number;
+  voiceMicOn?: boolean;
   ambientScareFlash?: boolean;
   bonkFlash?: boolean;
   timeUpJumpscare?: boolean;
@@ -294,6 +295,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   lastHeardWord,
   micStatus,
   micLevel,
+  voiceMicOn = false,
   ambientScareFlash = false,
   bonkFlash = false,
   timeUpJumpscare = false,
@@ -405,6 +407,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     holdingInteractRef.current = false;
     setHoldingInteractUi(false);
     onInteractStop?.();
+  };
+
+  const formatOneLineAction = (raw: string | null): string => {
+    if (!raw) return '';
+    const isHold = /^\[HOLD E\]/i.test(raw);
+    const cleaned = raw
+      .replace(/^\[(HOLD )?E\]\s*/i, '')
+      .replace(/\s*—\s*or Speak Scripture!?/i, '')
+      .replace(/from Blood Chair!?/i, '')
+      .replace(/\(Knocked Down!\)/i, '')
+      .replace(/Cleanse Cursed Shrine/i, 'Decode Shrine')
+      .replace(/Slam Wooden Pallet!?/i, 'Slam Pallet')
+      .replace(/Open Mystery Chest/i, 'Open Chest')
+      .trim();
+    const prefix = isHold ? (isMobile ? 'Hold' : 'Hold [E]') : isMobile ? 'Tap' : '[E]';
+    return `${prefix} • ${cleaned}`;
   };
 
   // Automatically turn OFF the mobile Run button when stamina runs out!
@@ -779,28 +797,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 type="button"
                 onClick={onEnableMic}
                 className={`pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-semibold uppercase tracking-wider cursor-pointer transition ${
-                  micStatus === 'listening'
-                    ? 'bg-emerald-950/75 border-emerald-500/60 text-emerald-200'
-                    : micStatus === 'unsupported'
-                    ? 'bg-amber-950/80 border-amber-500/65 text-amber-200'
+                  voiceMicOn
+                    ? 'bg-emerald-950/75 border-emerald-500/70 text-emerald-200'
                     : 'bg-red-950/80 border-red-600/70 text-red-200'
                 }`}
+                title="Toggle Team Voice Chat [V]"
               >
-                {micStatus === 'listening' ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                {voiceMicOn ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
                 <span>
-                  {micStatus === 'listening'
-                    ? 'Mic On'
+                  {voiceMicOn
+                    ? 'Mic On [V]'
                     : micStatus === 'denied'
-                    ? 'Mic Blocked'
-                    : micStatus === 'unsupported'
-                    ? 'Tap Pray'
-                    : 'Tap Mic'}
+                    ? 'Mic Blocked [V]'
+                    : 'Mic Off [V]'}
                 </span>
-                {micStatus === 'listening' && (
-                  <span className="w-4 h-1 rounded-full bg-zinc-900 overflow-hidden">
+                {voiceMicOn && (
+                  <span className="w-5 h-1.5 rounded-full bg-zinc-900 overflow-hidden">
                     <span
-                      className="block h-full bg-emerald-400"
-                      style={{ width: `${Math.round(micLevel * 100)}%` }}
+                      className="block h-full bg-emerald-400 transition-all duration-75"
+                      style={{ width: `${Math.max(12, Math.round(micLevel * 100))}%` }}
                     />
                   </span>
                 )}
@@ -1131,7 +1146,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </button>
       )}
 
-      {/* CENTER INTERACTION GUIDE: Clean Hand-in-Circle indicator (no HOLD E text!) */}
+      {/* CENTER INTERACTION GUIDE: Hand-in-Circle + crisp ONE-LINE Action Info! */}
       {local?.status === 'alive' && prompt && !skillCheck && (
         <button
           type="button"
@@ -1159,16 +1174,33 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             stopHoldInteract();
           }}
           onMouseLeave={() => stopHoldInteract()}
-          className={`pointer-events-auto absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex items-center justify-center rounded-full border-2 transition select-none cursor-pointer ${
-            isMobile ? 'top-[44%] w-12 h-12' : 'top-[54%] w-14 h-14'
+          className={`pointer-events-auto absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 inline-flex items-center gap-2 rounded-full border transition select-none cursor-pointer shadow-[0_10px_28px_rgba(0,0,0,0.85)] max-w-[84vw] ${
+            isMobile ? 'top-[43%] pl-1 pr-3 py-1' : 'top-[55%] pl-1.5 pr-4 py-1.5'
           } ${
             holdingInteractUi
-              ? 'bg-amber-500/35 border-amber-300 shadow-[0_0_26px_rgba(251,191,36,0.85)] scale-95'
-              : 'bg-black/70 border-amber-400/90 shadow-[0_0_22px_rgba(251,191,36,0.45)] animate-pulse'
+              ? 'bg-amber-950/85 border-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.75)] scale-95'
+              : 'bg-black/78 border-amber-400/75'
           }`}
-          aria-label="Action available"
+          aria-label={formatOneLineAction(prompt)}
         >
-          <Hand className={isMobile ? 'w-6 h-6 text-amber-300' : 'w-7 h-7 text-amber-300'} />
+          <span
+            className={`shrink-0 rounded-full border-2 flex items-center justify-center ${
+              isMobile ? 'w-7 h-7' : 'w-8 h-8'
+            } ${
+              holdingInteractUi
+                ? 'bg-amber-400/30 border-amber-200'
+                : 'bg-amber-500/15 border-amber-400 animate-pulse'
+            }`}
+          >
+            <Hand className={isMobile ? 'w-3.5 h-3.5 text-amber-300' : 'w-4 h-4 text-amber-300'} />
+          </span>
+          <span
+            className={`font-semibold uppercase tracking-wider text-zinc-100 whitespace-nowrap truncate ${
+              isMobile ? 'text-[10px]' : 'text-xs'
+            }`}
+          >
+            {formatOneLineAction(prompt)}
+          </span>
         </button>
       )}
 
@@ -1439,6 +1471,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
               <button
                 type="button"
+                onClick={onEnableMic}
+                className={`w-full flex items-center justify-center gap-2 py-2.5 sm:py-3 rounded-xl border text-xs font-semibold uppercase tracking-widest cursor-pointer transition ${
+                  voiceMicOn
+                    ? 'bg-emerald-950/85 hover:bg-emerald-900 border-emerald-500 text-emerald-200'
+                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                }`}
+              >
+                {voiceMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                {voiceMicOn ? 'Team Voice Mic: ON' : 'Team Voice Mic: OFF'}
+              </button>
+
+              <button
+                type="button"
                 onClick={onOpenSettings}
                 className="w-full flex items-center justify-center gap-2 py-2.5 sm:py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-semibold uppercase tracking-widest cursor-pointer transition"
               >
@@ -1459,7 +1504,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
             {!isMobile && (
               <p className="text-[10px] text-zinc-500 mt-4 leading-relaxed">
-                WASD Move &bull; Shift Sprint &bull; C Crouch &bull; E Interact &bull; Q {roleInfo.skillName} &bull; F Light
+                WASD Move &bull; Shift Sprint &bull; C Crouch &bull; Hold E Action &bull; Q {roleInfo.skillName} &bull; V Mic &bull; F Light
               </p>
             )}
           </div>
@@ -1487,7 +1532,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             className="absolute top-14 right-0 bottom-0 w-1/2 z-10 pointer-events-auto"
           />
 
-          {/* MOBILE LEFT-CENTER MIC / VOICE CHAT BUTTON */}
+          {/* MOBILE LEFT-CENTER MIC / VOICE CHAT BUTTON (single touch handler prevents double-toggle!) */}
           <button
             type="button"
             onTouchStart={(e) => {
@@ -1495,29 +1540,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               e.stopPropagation();
               onEnableMic();
             }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onEnableMic();
-            }}
             style={{ left: 'max(0.65rem, env(safe-area-inset-left))' }}
             className={`pointer-events-auto fixed top-1/2 -translate-y-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[9px] font-bold uppercase tracking-wider shadow-lg active:scale-95 transition ${
-              micStatus === 'listening'
+              voiceMicOn
                 ? 'bg-emerald-950/90 border-emerald-400 text-emerald-200'
-                : micStatus === 'unsupported'
-                ? 'bg-amber-950/90 border-amber-400 text-amber-200'
                 : 'bg-red-950/90 border-red-500 text-red-200'
             }`}
             aria-label="Toggle Voice Mic"
           >
-            {micStatus === 'listening' ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+            {voiceMicOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
             <span>
-              {micStatus === 'listening'
-                ? 'Mic On'
-                : micStatus === 'denied'
-                ? 'Blocked'
-                : micStatus === 'unsupported'
-                ? 'Pray'
-                : 'Mic Off'}
+              {voiceMicOn ? 'Mic On' : micStatus === 'denied' ? 'Blocked' : 'Mic Off'}
             </span>
           </button>
 

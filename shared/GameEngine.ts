@@ -885,7 +885,7 @@ export class GameEngine {
       }
     }
 
-    // 6. Open / Close Doors (Hold-to-open/close for humans — prevents accidental single-tap toggles!)
+    // 6. Open / Close Normal Doors (instant single press E / tap Hand!)
     let closestDoor: DoorData | null = null;
     let bestDoorD = 2.6;
     for (const d of this.doors) {
@@ -897,17 +897,7 @@ export class GameEngine {
       }
     }
     if (closestDoor) {
-      if (p.isBot) {
-        this.toggleSpecificDoor(p, closestDoor);
-        return;
-      }
-      if (existingChan?.kind === 'door' && existingChan.targetId === closestDoor.id) {
-        return;
-      }
-      this.activeChannels.set(id, { kind: 'door', targetId: closestDoor.id, startX: p.x, startZ: p.z });
-      p.actionLabel = closestDoor.isOpen ? 'Closing Door' : 'Opening Door';
-      p.actionProgress = 1;
-      this.broadcastState();
+      this.toggleSpecificDoor(p, closestDoor);
       return;
     }
 
@@ -1830,23 +1820,6 @@ export class GameEngine {
                   timestamp: now,
                 });
               }
-            }
-          }
-        } else if (chan.kind === 'door') {
-          const door = this.doors.find((d) => d.id === chan.targetId);
-          const dc = door ? gridToWorld(door.gx, door.gz) : null;
-          if (!door || !dc || Math.hypot(dc.x - p.x, dc.z - p.z) > 3.1) {
-            this.activeChannels.delete(p.id);
-            p.actionLabel = null;
-            p.actionProgress = 0;
-          } else {
-            // Smooth ~0.8s long-press to open/close a door (single tap never opens it!)
-            p.actionProgress = Math.min(100, p.actionProgress + 125 * dt);
-            if (p.actionProgress >= 100) {
-              this.activeChannels.delete(p.id);
-              p.actionLabel = null;
-              p.actionProgress = 0;
-              this.toggleSpecificDoor(p, door);
             }
           }
         }

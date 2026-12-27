@@ -16,6 +16,8 @@ import {
   ShieldAlert,
   Wind,
   MapPin,
+  Mic,
+  MicOff,
 } from 'lucide-react';
 import { LocationTheme, RoomStatePayload, SurvivorRole } from '@shared/types';
 import { ROLE_LIST, ROLE_ORDER, RoleDefinition, SURVIVOR_ROLES } from '@shared/roles';
@@ -27,6 +29,8 @@ interface LobbyModalProps {
   onlineCount: number;
   busy: boolean;
   error: string | null;
+  voiceMicOn?: boolean;
+  onToggleMic?: () => void;
   onFindMatch: () => void;
   onCreateRoom: () => void;
   onQuickPlay: (theme?: LocationTheme, role?: SurvivorRole) => void;
@@ -65,6 +69,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   onlineCount,
   busy,
   error,
+  voiceMicOn = false,
+  onToggleMic,
   onFindMatch,
   onCreateRoom,
   onQuickPlay,
@@ -507,21 +513,39 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 )}
               </div>
 
-              <button
-                onClick={copyCode}
-                className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-zinc-900 border border-zinc-700 hover:border-red-600 transition cursor-pointer"
-                title="Copy Room Code"
-              >
-                <span className="text-[10px] uppercase tracking-wider text-zinc-400">Code</span>
-                <span className="font-mono-hud text-sm font-bold tracking-[0.2em] text-red-400">
-                  {room.code}
-                </span>
-                {copied ? (
-                  <Check className="w-4 h-4 text-emerald-400" />
-                ) : (
-                  <Copy className="w-4 h-4 text-zinc-400" />
+              <div className="flex items-center gap-2">
+                {onToggleMic && (
+                  <button
+                    type="button"
+                    onClick={onToggleMic}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold uppercase tracking-wider cursor-pointer transition ${
+                      voiceMicOn
+                        ? 'bg-emerald-950/85 border-emerald-500 text-emerald-200'
+                        : 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:border-zinc-500'
+                    }`}
+                    title="Toggle Team Voice Mic"
+                  >
+                    {voiceMicOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                    <span>{voiceMicOn ? 'Mic On' : 'Mic Off'}</span>
+                  </button>
                 )}
-              </button>
+
+                <button
+                  onClick={copyCode}
+                  className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-zinc-900 border border-zinc-700 hover:border-red-600 transition cursor-pointer"
+                  title="Copy Room Code"
+                >
+                  <span className="text-[10px] uppercase tracking-wider text-zinc-400">Code</span>
+                  <span className="font-mono-hud text-sm font-bold tracking-[0.2em] text-red-400">
+                    {room.code}
+                  </span>
+                  {copied ? (
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-4 h-4 text-zinc-400" />
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* Compact 4-Slot Squad Strip */}
