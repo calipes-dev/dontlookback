@@ -116,6 +116,7 @@ export class ScriptureVoiceEngine {
   private currentVerse: BibleVerse | null = null;
   private expectedWords: string[] = [];
   private matchedCount = 0;
+  private processedTokenCount = 0;
   private lastTranscriptNorm = '';
   private callbacks: ScriptureCallbacks;
 
@@ -149,23 +150,9 @@ export class ScriptureVoiceEngine {
     this.currentVerse = verse;
     this.expectedWords = verse ? verse.text.split(/\s+/).map(normalizeWord).filter(Boolean) : [];
     this.matchedCount = 0;
+    this.processedTokenCount = 0;
     this.lastTranscriptNorm = '';
     this.callbacks.onProgress(0, '', false);
-  }
-
-  /** Direct word-by-word tap recitation (always works on Mobile & Desktop — Mic ON or OFF!) */
-  public advanceWordByTap(): void {
-    if (!this.currentVerse || this.expectedWords.length === 0) return;
-    const nextWord = this.expectedWords[this.matchedCount] ?? '';
-    this.matchedCount++;
-    this.pulseMicActivity(0.85);
-    this.callbacks.onProgress(this.matchedCount, nextWord, false);
-    if (this.matchedCount >= this.expectedWords.length) {
-      const doneId = this.currentVerse.id;
-      this.matchedCount = 0;
-      this.lastTranscriptNorm = '';
-      this.callbacks.onComplete(doneId);
-    }
   }
 
   public toggle(): void {
@@ -271,16 +258,27 @@ export class ScriptureVoiceEngine {
       if (joinedNorm === this.lastTranscriptNorm) return;
       this.lastTranscriptNorm = joinedNorm;
 
-      // Scan the recent spoken window sequentially to advance matchedCount cleanly
-      const windowTokens = fullTokens.slice(Math.max(0, fullTokens.length - 10));
+      // Reset token cursor if browser rewrote a shorter interim transcript
+      if (fullTokens.length < this.processedTokenCount) {
+        this.processedTokenCount = Math.max(0, fullTokens.length - 2);
+      }
+
+      // Scan ONLY newly spoken words (plus last interim word in case speech recognition refined it)
+      // so repeated words in a verse can never falsely match earlier speech!
+      const scanStart = Math.max(0, this.processedTokenCount - 1);
       let advanced = false;
-      for (const tok of windowTokens) {
+      for (let idx = scanStart; idx < fullTokens.length; idx++) {
         if (this.matchedCount >= this.expectedWords.length) break;
+        const tok = fullTokens[idx];
         const curExpected = this.expectedWords[this.matchedCount];
         if (wordsMatch(tok, curExpected)) {
           this.matchedCount++;
+          this.processedTokenCount = idx + 1;
           advanced = true;
         }
+      }
+      if (!advanced) {
+        this.processedTokenCount = fullTokens.length;
       }
 
       // Also check recognition alternatives for the current expected word
@@ -288,6 +286,7 @@ export class ScriptureVoiceEngine {
         const curExpected = this.expectedWords[this.matchedCount];
         if (recentAltTokens.some((alt) => wordsMatch(alt, curExpected))) {
           this.matchedCount++;
+          this.processedTokenCount = fullTokens.length;
           advanced = true;
         }
       }
@@ -296,6 +295,7 @@ export class ScriptureVoiceEngine {
       if (this.matchedCount >= this.expectedWords.length) {
         const doneId = this.currentVerse.id;
         this.matchedCount = 0;
+        this.processedTokenCount = 0;
         this.lastTranscriptNorm = '';
         this.callbacks.onProgress(this.expectedWords.length, lastWord, false);
         this.callbacks.onComplete(doneId);
@@ -318,6 +318,7 @@ export class ScriptureVoiceEngine {
 
     rec.onend = () => {
       this.lastTranscriptNorm = '';
+      this.processedTokenCount = 0;
       if (this.active) {
         this.scheduleRestart(Ctor, mobile, mobile ? 260 : 120);
       }

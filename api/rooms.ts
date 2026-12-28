@@ -187,6 +187,13 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({ ok: false, configured: true, error: 'Room not found.' });
       }
       const room = rows[0];
+      if (room.phase !== 'lobby') {
+        return res.status(200).json({
+          ok: false,
+          configured: true,
+          error: 'Match is already in progress.',
+        });
+      }
       if (room.human_count >= 4) {
         return res.status(200).json({
           ok: false,
@@ -198,11 +205,20 @@ export default async function handler(req: any, res: any) {
       const joinAction = JSON.stringify([
         { type: 'join', playerToken, playerName, ts: Date.now() },
       ]);
-      await sql`
+      const updated = (await sql`
         UPDATE game_rooms
-        SET guest_actions = guest_actions || ${joinAction}::jsonb
-        WHERE code = ${code}
-      `;
+        SET human_count = LEAST(4, human_count + 1),
+            guest_actions = guest_actions || ${joinAction}::jsonb
+        WHERE code = ${code} AND phase = 'lobby' AND human_count < 4
+        RETURNING code
+      `) as any[];
+      if (updated.length === 0) {
+        return res.status(200).json({
+          ok: false,
+          configured: true,
+          error: 'Room is full or match already started.',
+        });
+      }
       return res.status(200).json({
         ok: true,
         configured: true,

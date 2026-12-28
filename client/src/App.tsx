@@ -209,6 +209,14 @@ export const App: React.FC = () => {
   const prevPhaseRef = useRef<string>('menu');
   const prevSeedRef = useRef<number>(-1);
   const bannerTimerRef = useRef<number | null>(null);
+  const gameOverTimerRef = useRef<number | null>(null);
+
+  const clearGameOverTimer = () => {
+    if (gameOverTimerRef.current !== null) {
+      window.clearTimeout(gameOverTimerRef.current);
+      gameOverTimerRef.current = null;
+    }
+  };
 
   const showBanner = (msg: string) => {
     setBannerMessage(msg);
@@ -284,6 +292,7 @@ export const App: React.FC = () => {
         );
 
         if (nextRoom.phase === 'loading' || nextRoom.phase === 'playing') {
+          clearGameOverTimer();
           setShowGameOverDelayed(false);
           setTimeUpJumpscare(false);
           if (nextRoom.code !== 'SOLO') {
@@ -397,6 +406,7 @@ export const App: React.FC = () => {
             voiceRef.current?.setVerse(null);
           }
         } else if (nextRoom.phase === 'lobby') {
+          clearGameOverTimer();
           clearActiveSession();
           setLoadingState(null);
           voiceRef.current?.stop();
@@ -418,16 +428,21 @@ export const App: React.FC = () => {
           sceneRef.current?.exitPointerLock();
           soundEngine.setMusicMode('gameover');
           const meEnded = nextRoom.players.find((p) => p.id === myId);
+          clearGameOverTimer();
           if (nextRoom.endedByTimeout) {
             // Show global "TIME'S UP — YOU ALL GET KILLED" jumpscare to EVERY player for 3.4s!
             setTimeUpJumpscare(true);
             sceneRef.current?.triggerTimeoutJumpscare();
-            window.setTimeout(() => {
+            gameOverTimerRef.current = window.setTimeout(() => {
+              gameOverTimerRef.current = null;
               setTimeUpJumpscare(false);
               setShowGameOverDelayed(true);
             }, 3400);
           } else if (meEnded?.status === 'eliminated' || meEnded?.status === 'chaired') {
-            window.setTimeout(() => setShowGameOverDelayed(true), 2200);
+            gameOverTimerRef.current = window.setTimeout(() => {
+              gameOverTimerRef.current = null;
+              setShowGameOverDelayed(true);
+            }, 2200);
           } else {
             setShowGameOverDelayed(true);
           }
@@ -453,6 +468,10 @@ export const App: React.FC = () => {
           (evt.type === 'player_hit' || evt.type === 'player_downed') &&
           evt.playerId === client.getLocalId()
         ) {
+          if (evt.type === 'player_hit') {
+            // Post-1st-bonk adrenaline burst: instantly restore stamina & clear exhaustion so you can sprint away!
+            sceneRef.current?.triggerHitAdrenaline();
+          }
           setBonkFlash(true);
           window.setTimeout(() => setBonkFlash(false), 420);
         }
@@ -492,12 +511,7 @@ export const App: React.FC = () => {
             soundEngine.playPowerOutage(true);
             break;
           case 'jumpscare':
-            // Only play caught scream for the player actually caught (NOT for teammates across the map!)
-            if (evt.type === 'player_chaired' && evt.playerId === client.getLocalId()) {
-              soundEngine.playJumpscare();
-            } else if (evt.type === 'time_up') {
-              soundEngine.playJumpscare();
-            }
+            // Deduplicated: local chair catch & time_up screams are triggered once inside HorrorScene!
             break;
           case 'skill_heal':
             soundEngine.playSkillSound('heal', evt.x, evt.z);
@@ -639,6 +653,8 @@ export const App: React.FC = () => {
     });
 
     return () => {
+      clearGameOverTimer();
+      if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current);
       voiceRef.current?.stop();
       voiceChatRef.current?.dispose();
       client.dispose();
@@ -708,6 +724,7 @@ export const App: React.FC = () => {
   };
 
   const handleLeaveRoom = () => {
+    clearGameOverTimer();
     clearActiveSession();
     setReconnectSession(null);
     setLoadingState(null);
@@ -922,11 +939,12 @@ export const App: React.FC = () => {
           spectateLabel={spectateLabel}
           speakingIds={speakingIds}
           onEnableMic={() => void handleToggleVoiceMic()}
-          onTapReciteWord={() => voiceRef.current?.advanceWordByTap()}
           onSkillCheck={(outcome) => clientRef.current?.submitSkillCheck(outcome)}
           onRequestLock={() => sceneRef.current?.requestPointerLock()}
           onJoystickMove={(x, y) => sceneRef.current?.setJoystickInput(x, y)}
           onLookDelta={(dx, dy) => sceneRef.current?.addLookDelta(dx, dy)}
+          onFreeLookChange={(active) => sceneRef.current?.setFreeLook(active)}
+          onFreeLookDelta={(dx, dy) => sceneRef.current?.addFreeLookDelta(dx, dy)}
           onToggleMobileRun={(r) => sceneRef.current?.setMobileRunning(r)}
           onToggleMobileCrouch={(c) => sceneRef.current?.setMobileCrouching(c)}
           onInteract={() => {
@@ -939,7 +957,6 @@ export const App: React.FC = () => {
           }}
           onUseSkill={() => clientRef.current?.useSkill()}
           onToggleFlashlight={() => sceneRef.current?.toggleFlashlight()}
-          onRechargeBattery={() => sceneRef.current?.rechargeBattery()}
           onCycleSpectator={() => sceneRef.current?.cycleSpectator()}
           onOpenSettings={() => setShowSettings(true)}
           onQuitGame={handleLeaveRoom}

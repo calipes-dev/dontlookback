@@ -26,6 +26,7 @@ export interface SurvivorAnimParams {
   turnBank?: number; // -1..1 lean into turns while running
   flashlightOn: boolean;
   speedBoosted: boolean;
+  hitBoosted?: boolean; // post-1st-bonk adrenaline escape burst!
   time: number;
 }
 
@@ -738,17 +739,26 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
       downedRing.scale.set(s, s, 1);
     }
   }
+  const showSpeedAura = Boolean((p.speedBoosted || p.hitBoosted) && !p.isDowned && !p.isChaired);
   if (speedAura) {
-    speedAura.visible = p.speedBoosted && !p.isDowned && !p.isChaired;
-    if (p.speedBoosted) {
-      speedAura.rotation.z += dt * 4.5;
-      const s = 0.95 + Math.sin(p.time * 9) * 0.12;
+    speedAura.visible = showSpeedAura;
+    if (showSpeedAura) {
+      speedAura.rotation.z += dt * (p.hitBoosted ? 8.5 : 4.8);
+      const s = (p.hitBoosted ? 1.08 : 0.95) + Math.sin(p.time * (p.hitBoosted ? 14 : 9)) * 0.14;
       speedAura.scale.set(s, s, 1);
     }
   }
 
   const moving = p.speed > 0.15;
-  const freq = p.isDowned ? 4.8 : p.isCrouching ? 6.0 : p.isRunning ? 12.8 : 8.4;
+  const freq = p.isDowned
+    ? 4.8
+    : p.isCrouching
+    ? 6.0
+    : p.hitBoosted
+    ? 16.2
+    : p.isRunning
+    ? 12.8
+    : 8.4;
   if (moving) {
     rig.userData.animPhase = ((rig.userData.animPhase as number) || 0) + dt * freq;
   }
@@ -776,6 +786,11 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
   let shinRPitch = 0;
   let headPitchOverride: number | null = null;
   let headYawOverride: number | null = null;
+  let torsoYaw = 0;
+  let bodyYaw = 0;
+  // Subtle chest breathing (faster and heavier when injured or after sprinting)
+  const breathRate = p.isRunning ? 7.5 : p.isInjured ? 4.2 : 1.9;
+  const breath = Math.sin(p.time * breathRate) * (p.isRunning ? 0.022 : 0.012);
 
   if (p.isDowned) {
     // Full horizontal prone Knockdown Crawl!
@@ -793,8 +808,13 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
   } else if (p.isChaired) {
     // Seated struggling on the Blood Chair
     bodyY = 0.12;
-    torsoPitch = -0.08 + Math.sin(p.time * 4.5) * 0.05;
-    torsoRoll = Math.sin(p.time * 3.8) * 0.06;
+    // Desperate struggle against the ropes: bursts of thrashing, then exhausted slump
+    const burst = Math.pow(Math.max(0, Math.sin(p.time * 0.9)), 3);
+    torsoPitch = 0.05 + Math.sin(p.time * 9) * 0.08 * burst + (1 - burst) * 0.12;
+    torsoRoll = Math.sin(p.time * 7.5) * 0.14 * burst;
+    torsoYaw = Math.sin(p.time * 5.5) * 0.18 * burst;
+    headPitchOverride = 0.35 * (1 - burst) - 0.2 * burst;
+    headYawOverride = Math.sin(p.time * 4) * 0.4 * burst;
     armLPitch = 0.45;
     forearmLPitch = 0.8;
     armRPitch = 0.45;
@@ -804,16 +824,19 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     legRPitch = 1.35;
     shinRPitch = -1.35;
   } else if (p.isCastingSkill) {
-    // Dramatic raised-arm prayer / role skill cast pose!
-    const pulse = Math.sin(p.time * 16) * 0.08;
-    bodyY = 0.03 + Math.abs(pulse) * 0.4;
-    torsoPitch = -0.14;
-    armLPitch = 2.45 + pulse;
-    forearmLPitch = 0.35;
-    armRPitch = 2.35 - pulse;
-    forearmRPitch = 0.25;
-    legLPitch = 0.14;
-    shinLPitch = -0.18;
+    // Dramatic raised-arm prayer / role skill cast flourish!
+    const pulse = Math.sin(p.time * 14) * 0.12;
+    bodyY = 0.04 + Math.abs(pulse) * 0.35;
+    torsoPitch = -0.18;
+    headPitchOverride = -0.22;
+    armLPitch = 2.48 + pulse;
+    armLRoll = -0.28;
+    forearmLPitch = 0.38;
+    armRPitch = 2.38 - pulse;
+    armRRoll = 0.28;
+    forearmRPitch = 0.28;
+    legLPitch = 0.16;
+    shinLPitch = -0.2;
     legRPitch = -0.14;
     shinRPitch = -0.12;
   } else if (p.isTypingNumpad) {
@@ -847,25 +870,50 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     legRPitch = -0.06;
     shinRPitch = -0.08;
   } else if (p.isChanneling) {
-    // Rescuing / Reviving Teammate / Opening Chest rhythmic two-hand motion!
-    const work = Math.sin(p.time * 6.8);
-    bodyY = -0.06;
-    torsoPitch = 0.22;
-    armLPitch = 1.05 + work * 0.22;
-    forearmLPitch = 0.55 + Math.cos(p.time * 6.8) * 0.15;
-    armRPitch = 1.05 - work * 0.22;
-    forearmRPitch = 0.55;
-    legLPitch = 0.12;
-    shinLPitch = -0.2;
-    legRPitch = -0.08;
-    shinRPitch = -0.12;
+    // Rescuing / Untying Blood Chair Ropes / Reviving Teammate / Opening Chest brisk two-hand motion!
+    const t = p.time;
+    const tug = Math.sin(t * 7.8);
+    const pull = Math.cos(t * 7.8);
+    bodyY = -0.09 + Math.abs(tug) * 0.015;
+    torsoPitch = 0.26 + tug * 0.04;
+    torsoYaw = tug * 0.08;
+    headPitchOverride = 0.24;
+    armLPitch = 1.12 + tug * 0.26;
+    armLYaw = -0.18 + pull * 0.08;
+    forearmLPitch = 0.62 + pull * 0.22;
+    armRPitch = 1.12 - tug * 0.26;
+    armRYaw = 0.18 - pull * 0.08;
+    forearmRPitch = 0.62 - pull * 0.22;
+    legLPitch = 0.16;
+    shinLPitch = -0.26;
+    legRPitch = -0.1;
+    shinRPitch = -0.14;
   } else {
-    // Standing / Walking / Sprinting / Crouching / Injured Limp
-    const strideAmp = !moving ? 0 : p.isCrouching ? 0.42 : p.isRunning ? 0.78 : 0.48;
-    const bounce = moving ? Math.abs(sinP) * (p.isRunning ? 0.055 : 0.025) : Math.sin(p.time * 2.4) * 0.016;
+    // Standing / Walking / Sprinting / Post-Bonk Adrenaline Sprint / Crouching / Injured Limp
+    const adrenalineRun = Boolean(p.hitBoosted && moving && !p.isCrouching);
+    const strideAmp = !moving
+      ? 0
+      : p.isCrouching
+      ? 0.42
+      : adrenalineRun
+      ? 0.94
+      : p.isRunning
+      ? 0.78
+      : 0.48;
+    const bounce = moving
+      ? Math.abs(sinP) * (adrenalineRun ? 0.072 : p.isRunning ? 0.055 : 0.025)
+      : Math.sin(p.time * 2.4) * 0.016;
 
     bodyY = (p.isCrouching ? -0.26 : 0) + bounce;
-    torsoPitch = p.isCrouching ? 0.28 : p.isRunning ? 0.18 : moving ? 0.06 : 0.015;
+    torsoPitch = p.isCrouching
+      ? 0.28
+      : adrenalineRun
+      ? 0.26
+      : p.isRunning
+      ? 0.18
+      : moving
+      ? 0.06
+      : 0.015;
     // Smooth athletic turn-banking lean when turning while running!
     const bank = Math.max(-1, Math.min(1, p.turnBank ?? 0));
     torsoRoll = moving ? bank * (p.isRunning ? 0.16 : 0.08) : 0;
@@ -873,6 +921,26 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
       // Injured 1/2 Heart limp: tilted torso + left arm clutching ribs
       torsoPitch += 0.14;
       torsoRoll += 0.12 + (moving ? Math.max(0, sinP) * 0.08 : 0);
+    }
+
+    // Hip sway + shoulder counter-twist (natural contralateral gait)
+    if (moving) {
+      bodyYaw = sinP * (p.isRunning ? 0.1 : 0.07);
+      torsoYaw = -sinP * (p.isRunning ? 0.2 : 0.12);
+      bodyRoll = cosP * (p.isCrouching ? 0.03 : 0.045);
+      if (p.isRunning) torsoPitch += Math.abs(cosP) * 0.04;
+    } else {
+      // Idle weight shift from foot to foot + nervous glance
+      bodyRoll = Math.sin(p.time * 0.8) * 0.025;
+      torsoYaw = Math.sin(p.time * 0.55) * 0.06;
+    }
+    if (p.isDazed) {
+      bodyRoll += Math.sin(p.time * 6) * 0.09;
+      torsoPitch += 0.1;
+    }
+    if (p.isCrouching) {
+      // Cautious sneak: hands held low and forward, head lowered
+      headPitchOverride = 0.12;
     }
 
     legLPitch = sinP * strideAmp;
@@ -894,8 +962,12 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
       armLPitch = 0.55;
       forearmLPitch = 1.15;
     } else {
-      armLPitch = -sinP * strideAmp * 0.85;
-      forearmLPitch = moving ? 0.35 + Math.max(0, -sinP) * 0.4 : 0.12;
+      armLPitch = p.isCrouching ? 0.55 - sinP * 0.15 : -sinP * strideAmp * (p.isRunning ? 1.1 : 0.85);
+      forearmLPitch = p.isCrouching
+        ? 0.9
+        : moving
+        ? (p.isRunning ? 1.15 : 0.35) + Math.max(0, -sinP) * 0.4
+        : 0.12;
     }
 
     // Right arm holds flashlight smoothly forward horizontally (torch & beam align straight ahead along -Z!)
@@ -909,6 +981,10 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
   body.rotation.z = damp(body.rotation.z, bodyRoll, k, dt);
   torso.rotation.x = damp(torso.rotation.x, torsoPitch, k, dt);
   torso.rotation.z = damp(torso.rotation.z, torsoRoll, k, dt);
+  torso.rotation.y = damp(torso.rotation.y, torsoYaw, 10, dt);
+  body.rotation.y = damp(body.rotation.y, bodyYaw, 10, dt);
+  const chest = 1 + breath;
+  torso.scale.set(chest, 1, chest);
 
   if (head) {
     const targetHeadPitch =

@@ -504,6 +504,7 @@ export class GameEngine {
     }
     this.phase = 'loading';
     this.loadedHumans.clear();
+    this.disconnectGrace.clear();
     this.outcome = null;
     this.endedByTimeout = false;
     this.startCountdown = 5.0;
@@ -630,6 +631,7 @@ export class GameEngine {
     this.removeAllBots();
     this.activeChannels.clear();
     this.holdingInteract.clear();
+    this.disconnectGrace.clear();
     this.phase = 'lobby';
     this.outcome = null;
     this.endedByTimeout = false;
@@ -1054,6 +1056,21 @@ export class GameEngine {
           timestamp: Date.now(),
         });
       }
+      if (gate.unlockProgress >= 100 && !gate.isOpen) {
+        gate.isOpen = true;
+        this.activeChannels.delete(p.id);
+        p.actionLabel = null;
+        p.actionProgress = 0;
+        this.emitEvent({
+          id: `evt_${Date.now()}`,
+          type: 'gate_opened',
+          x: gate.x,
+          z: gate.z,
+          message: `${gate.label} IS OPEN! ESCAPE NOW!`,
+          sound: 'exit_unlocked',
+          timestamp: Date.now(),
+        });
+      }
       this.broadcastState();
     }
   }
@@ -1245,6 +1262,8 @@ export class GameEngine {
       this.behaviorTimer = 7.5;
       this.witnessedHidingSpotId = null;
       this.targetPos = this.pickFarthestWalkablePoint(p.x, p.z);
+      this.entityPath = [];
+      this.entityRepathTimer = 0;
       p.score += 150;
       this.emitEvent({
         id: `evt_${Date.now()}`,
@@ -1357,8 +1376,10 @@ export class GameEngine {
 
     p.hearts = Math.max(0, Math.round((p.hearts - 0.5) * 10) / 10);
     if (p.hearts > 0) {
-      // 1st bonk: Half Heart (1/2) + rotating crown of daze stars (3.0s) + adrenaline speed burst!
-      p.hitBoostTimer = 2.0;
+      // 1st bonk: Half Heart (1/2) + rotating crown of daze stars (3.0s) + strong 4.2s escape adrenaline burst!
+      // Also extend Entity's blade-wipe cooldown slightly so the survivor has a real second chance to escape!
+      this.creature.attackCooldown = Math.max(this.getEntityPhaseStats().cooldown, 2.35);
+      p.hitBoostTimer = 4.2;
       p.dazedTimer = 3.0;
       this.emitEvent({
         id: `evt_${Date.now()}`,
@@ -1366,7 +1387,7 @@ export class GameEngine {
         x: p.x,
         z: p.z,
         vfx: 'bonk',
-        message: `${p.name} was bonked! (½ Heart left!)`,
+        message: `${p.name} was bonked! ADRENALINE SPEED BURST! (½ Heart left!)`,
         sound: 'creature_roar',
         playerId: p.id,
         timestamp: Date.now(),
@@ -1478,6 +1499,8 @@ export class GameEngine {
     const dist = Math.hypot(x - this.creature.x, z - this.creature.z);
     if (dist <= radius && this.creature.behavior !== 'chase') {
       this.targetPos = { x: x + (Math.random() - 0.5) * 1.1, z: z + (Math.random() - 0.5) * 1.1 };
+      this.entityPath = [];
+      this.entityRepathTimer = 0;
       this.creature.behavior = 'investigate';
       this.guardingShrineTimer = 0; // Interrupt passive shrine scan immediately to investigate loud steps!
       this.creature.speed = this.getEntityPhaseStats().patrol + 0.6;
@@ -1700,7 +1723,7 @@ export class GameEngine {
               victim.chairId = null;
               victim.status = 'alive';
               victim.hearts = 0.5;
-              victim.hitBoostTimer = p.role === 'rescuer' ? 2.6 : 2.0;
+              victim.hitBoostTimer = p.role === 'rescuer' ? 3.8 : 3.2;
               p.score += 250;
               this.activeChannels.delete(p.id);
               p.actionLabel = null;
@@ -1733,7 +1756,7 @@ export class GameEngine {
               victim.status = 'alive';
               victim.hearts = 0.5;
               victim.downedTimer = 0;
-              victim.hitBoostTimer = 2.0;
+              victim.hitBoostTimer = 3.0;
               p.score += 200;
               this.activeChannels.delete(p.id);
               p.actionLabel = null;
@@ -2024,6 +2047,8 @@ export class GameEngine {
       if (this.creature.behavior !== 'chase') {
         this.creature.behavior = 'chase';
         this.creature.mimicMode = 'none';
+        this.entityPath = [];
+        this.entityRepathTimer = 0;
         this.emitEvent({
           id: `evt_${now}`,
           type: 'scary_sound',
@@ -2054,13 +2079,23 @@ export class GameEngine {
       }
       this.lastTargetPos.set(bestTarget.id, { x: bestTarget.x, z: bestTarget.z });
 
-      // Escalating 20-minute chase pacing (4.55 -> 4.80 -> 5.05 m/s; slows to 2.1 during blade-wipe!)
+      // Escalating 20-minute chase pacing (4.55 -> 4.80 -> 5.05 m/s; slows to 2.0 during post-bonk blade-wipe!)
       const phaseStats = this.getEntityPhaseStats();
-      const chaseSpeed = this.creature.attackCooldown > 0.85 ? 2.1 : phaseStats.chase;
+      const chaseSpeed = this.creature.attackCooldown > 0.9 ? 2.0 : phaseStats.chase;
       this.creature.speed = chaseSpeed;
       this.moveCreaturePath(aimX, aimZ, chaseSpeed, dt, now, true);
 
-      if (bestDist < 1.65 && this.creature.attackCooldown <= 0) {
+      // Require clear line-of-sight & no dropped pallet between Entity and Survivor before landing a bonk!
+      const blockedByPallet = this.pallets.some(
+        (pl) =>
+          pl.state === 'dropped' &&
+          Math.hypot(pl.x - (this.creature.x + bestTarget.x) * 0.5, pl.z - (this.creature.z + bestTarget.z) * 0.5) < 1.35
+      );
+      const canReachBonk =
+        !blockedByPallet &&
+        (bestDist < 1.05 ||
+          hasLineOfSight(this.map, this.creature.x, this.creature.z, bestTarget.x, bestTarget.z, this.doors));
+      if (bestDist < 1.65 && canReachBonk && this.creature.attackCooldown <= 0) {
         if (bestTarget.status === 'downed') {
           this.chairSurvivor(bestTarget);
         } else {
@@ -2439,13 +2474,8 @@ export class GameEngine {
     const finishedSeconds = Math.max(0, Math.round(this.roundDuration - this.timeRemaining));
     this.callbacks.onMatchFinished?.(all, finishedSeconds);
 
-    // Delete heavy match data immediately after game ends to save RAM & storage!
-    this.doors = [];
-    this.hidingSpots = [];
-    this.pallets = [];
-    this.chairs = [];
-    this.chests = [];
-    this.traps = [];
+    // Keep visual map objects (doors/chairs/pallets/chests) intact during 'ended' so the final jumpscare
+    // or catch cinematic never snaps props shut/missing; purge heavy AI pathing & session memory immediately!
     this.entityPath = [];
     this.activeChannels.clear();
     this.holdingInteract.clear();

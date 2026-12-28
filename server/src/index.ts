@@ -166,6 +166,10 @@ io.on('connection', (socket) => {
         if (typeof cb === 'function') cb({ ok: false, error: 'Room not found.' });
         return;
       }
+      if (room.phase !== 'lobby') {
+        if (typeof cb === 'function') cb({ ok: false, error: 'Match is already in progress.' });
+        return;
+      }
       if (room.getHumanCount() >= 4) {
         if (typeof cb === 'function') cb({ ok: false, error: 'Room is full (max 4 survivors).' });
         return;

@@ -239,8 +239,8 @@ export class BotAIController {
 
   private computeBotSpeed(bot: PlayerState, running: boolean, ctx: BotContext): number {
     const roleMult = SURVIVOR_ROLES[bot.role]?.sprintSpeedMult ?? 1.0;
-    const hitBoost = bot.hitBoostTimer > 0 ? 1.28 : 1.0;
-    const supportBoost = bot.speedBoostTimer > 0 ? 1.32 : 1.0;
+    const hitBoost = bot.hitBoostTimer > 0 ? 1.55 : 1.0;
+    const supportBoost = bot.speedBoostTimer > 0 ? 1.34 : 1.0;
     // Support passive +6% aura if a Support is within 14m
     let aura = 1.0;
     for (const other of ctx.players.values()) {

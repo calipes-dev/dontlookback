@@ -645,7 +645,8 @@ export function buildWallClock(mats: DetailMats): THREE.Group {
 /** Populate the procedural match map with realistic rooms, instanced blood/mud/water & outdoor Amusement Park */
 export function populateEnvironmentDetails(
   worldGroup: THREE.Group,
-  map: GeneratedMap
+  map: GeneratedMap,
+  isMobile = false
 ): { fans: THREE.Group[]; parkAnims: AmusementParkAnimHandles | null } {
   const mats = makeMaterials();
   const rng = createRng(map.seed + 777);
@@ -657,21 +658,22 @@ export function populateEnvironmentDetails(
   if (theme === 'amusement_park') {
     parkAnims = buildOutdoorAmusementPark(worldGroup, map);
   } else {
-    // Theme-specific overhead fixtures (Indoor maps only)
+    // Theme-specific overhead fixtures (thinned on mobile to keep draw calls ultra-low!)
+    const lightStride = isMobile ? 4 : 2;
     map.lights.forEach((l, idx) => {
-      if (theme === 'underground' && idx % 2 === 0) {
+      if (theme === 'underground' && idx % lightStride === 0) {
         const fan = buildCeilingFan(mats);
         fan.position.set(l.x + 1.1, 3.5, l.z - 0.8);
         worldGroup.add(fan);
         fans.push(fan);
       }
       if (l.broken) return;
-      if (theme === 'hospital' && idx % 2 === 0) {
+      if (theme === 'hospital' && idx % lightStride === 0) {
         const surg = buildSurgicalLamp(mats);
         surg.position.set(l.x, 3.5, l.z);
         surg.rotation.y = idx * 1.1;
         worldGroup.add(surg);
-      } else if (theme === 'school' && idx % 2 === 0) {
+      } else if (theme === 'school' && idx % lightStride === 0) {
         const lamp = buildPendantLamp(mats, 0.55, 2.7, 1.8, false);
         lamp.position.set(l.x, 3.5, l.z);
         worldGroup.add(lamp);
@@ -762,12 +764,13 @@ export function populateEnvironmentDetails(
       const wallSouth = map.grid[gz + 1][gx] === 'wall';
       const wallWest = map.grid[gz][gx - 1] === 'wall';
       const wallEast = map.grid[gz][gx + 1] === 'wall';
-      if (wallNorth && wallWest && rng() < 0.45) {
+      const webChance = isMobile ? 0.16 : 0.45;
+      if (wallNorth && wallWest && rng() < webChance) {
         const web = new THREE.Mesh(webGeo, mats.spiderWeb);
         web.position.set(c.x - CELL_SIZE * 0.36, 2.9, c.z - CELL_SIZE * 0.36);
         web.rotation.y = Math.PI / 4;
         worldGroup.add(web);
-      } else if (wallNorth && wallEast && rng() < 0.45) {
+      } else if (wallNorth && wallEast && rng() < webChance) {
         const web = new THREE.Mesh(webGeo, mats.spiderWeb);
         web.position.set(c.x + CELL_SIZE * 0.36, 2.9, c.z - CELL_SIZE * 0.36);
         web.rotation.y = -Math.PI / 4;
@@ -784,8 +787,9 @@ export function populateEnvironmentDetails(
         map.props.some((p) => Math.hypot(p.x - c.x, p.z - c.z) < 1.8) ||
         map.hidingSpots.some((h) => Math.hypot(h.x - c.x, h.z - c.z) < 1.8);
 
-      // Organized corner props tailored to each location theme
-      if (!isOccupied && wallNorth && wallWest && rng() < 0.35) {
+      // Organized corner props tailored to each location theme (thinned on mobile for 60 FPS!)
+      const clutterChance = isMobile ? 0.12 : 0.35;
+      if (!isOccupied && wallNorth && wallWest && rng() < clutterChance) {
         if (theme === 'underground') {
           const crtDesk = buildWorkbenchClutter(mats, true);
           crtDesk.scale.set(0.72, 0.9, 0.72);
@@ -820,8 +824,8 @@ export function populateEnvironmentDetails(
         furnacesPlaced++;
       }
 
-      // High ceiling pipes & occasional hanging dolls tucked near room corners (high overhead, out of sightlines)
-      if (gx % 3 === 0 && gz % 3 === 0) {
+      // High ceiling pipes & occasional hanging dolls (skipped on mobile to cut 250+ draw calls!)
+      if (!isMobile && gx % 3 === 0 && gz % 3 === 0) {
         const r2 = rng();
         if (r2 < 0.3) {
           const pipe = new THREE.Mesh(
@@ -879,11 +883,11 @@ export function populateEnvironmentDetails(
         const c = gridToWorld(gx, gz);
         const r = rng();
 
-        if (r < 0.12) {
+        if (r < (isMobile ? 0.06 : 0.12)) {
           const bw = new THREE.Mesh(bloodWallGeo, mats.bloodWall);
           bw.position.set(c.x + (rng() - 0.5) * 1.2, 1.35 + rng() * 0.5, c.z + CELL_SIZE / 2 + 0.025);
           worldGroup.add(bw);
-        } else if (r < 0.25) {
+        } else if (!isMobile && r < 0.25) {
           if (theme === 'hospital') {
             const rail = new THREE.Mesh(new THREE.BoxGeometry(CELL_SIZE, 0.11, 0.08), mats.woodMid);
             rail.position.set(c.x, 1.05, c.z + CELL_SIZE / 2 + 0.05);
