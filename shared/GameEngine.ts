@@ -1360,18 +1360,18 @@ export class GameEngine {
     }
   }
 
-  /** Returns dynamic Entity escalation stats across the 20-minute match */
+  /** Returns balanced dynamic Entity escalation stats across the 20-minute match */
   private getEntityPhaseStats(): { patrol: number; chase: number; cooldown: number } {
     if (this.gatesPowered || this.matchElapsed >= 840) {
-      // Late / Endgame Bloodlust (14:00 - 20:00 or Gates Powered)
-      return { patrol: 3.75, chase: 5.05, cooldown: 1.65 };
+      // Late / Endgame Bloodlust (14:00 - 20:00 or Gates Powered) — fast & tense, still escapable with pallets/skills!
+      return { patrol: 3.3, chase: 4.55, cooldown: 1.85 };
     }
     if (this.matchElapsed >= 420) {
       // Mid Game Escalation (7:00 - 14:00)
-      return { patrol: 3.45, chase: 4.8, cooldown: 1.8 };
+      return { patrol: 3.05, chase: 4.35, cooldown: 2.0 };
     }
-    // Early Stalker Phase (0:00 - 7:00)
-    return { patrol: 3.15, chase: 4.55, cooldown: 1.95 };
+    // Early Stalker Phase (0:00 - 7:00) — outpaces walking (2.95), fair against full sprint (4.30)!
+    return { patrol: 2.8, chase: 4.15, cooldown: 2.15 };
   }
 
   /** 1-Heart Bonk System: 1.0 -> 0.5 (Half Heart), 0.5 -> 0 (Knockdown!) + Reveals Entity for 3s ONLY on bonk! */
@@ -1554,7 +1554,7 @@ export class GameEngine {
       this.entityRepathTimer = 0;
       this.creature.behavior = 'investigate';
       this.guardingShrineTimer = 0; // Interrupt passive shrine scan immediately to investigate loud steps!
-      this.creature.speed = this.getEntityPhaseStats().patrol + 0.6;
+      this.creature.speed = this.getEntityPhaseStats().patrol + 0.35;
       this.creature.alertLevel = Math.min(1, this.creature.alertLevel + 0.45);
       this.behaviorTimer = 11;
     }
@@ -2003,7 +2003,7 @@ export class GameEngine {
       }
       if (this.behaviorTimer <= 0) {
         this.creature.behavior = 'patrol';
-        this.creature.speed = 3.7;
+        this.creature.speed = this.getEntityPhaseStats().patrol;
         this.targetPos = this.pickPatrolPoint();
       }
       return;
@@ -2031,7 +2031,7 @@ export class GameEngine {
       } else {
         const d = Math.hypot(spot.x - this.creature.x, spot.z - this.creature.z);
         if (d > 1.75) {
-          this.moveCreaturePath(spot.x, spot.z, 4.9, dt, now, true);
+          this.moveCreaturePath(spot.x, spot.z, 4.2, dt, now, true);
           return;
         }
         this.lockerAmbushTimer += dt;
@@ -2138,15 +2138,15 @@ export class GameEngine {
       this.timeSinceLastSeen = 0;
       this.chaseDuration += dt;
 
-      // Predict survivor movement 0.42s ahead to cut corners smartly!
+      // Predict survivor movement 0.26s ahead for smart pursuit without unfair corner-sniping
       const prev = this.lastTargetPos.get(bestTarget.id);
       let aimX = bestTarget.x;
       let aimZ = bestTarget.z;
       if (prev && bestDist > 2.4 && dt > 0.001) {
         const vx = Math.max(-5, Math.min(5, (bestTarget.x - prev.x) / dt));
         const vz = Math.max(-5, Math.min(5, (bestTarget.z - prev.z) / dt));
-        const predX = bestTarget.x + vx * 0.42;
-        const predZ = bestTarget.z + vz * 0.42;
+        const predX = bestTarget.x + vx * 0.26;
+        const predZ = bestTarget.z + vz * 0.26;
         if (isWalkable(this.map, predX, predZ, 0.35, this.doors)) {
           aimX = predX;
           aimZ = predZ;
@@ -2154,9 +2154,9 @@ export class GameEngine {
       }
       this.lastTargetPos.set(bestTarget.id, { x: bestTarget.x, z: bestTarget.z });
 
-      // Escalating 20-minute chase pacing (4.55 -> 4.80 -> 5.05 m/s; slows to 2.0 during post-bonk blade-wipe!)
+      // Balanced 20-minute chase pacing (4.15 -> 4.35 -> 4.55 m/s; slows to 1.9 during post-bonk cooldown!)
       const phaseStats = this.getEntityPhaseStats();
-      const chaseSpeed = this.creature.attackCooldown > 0.9 ? 2.0 : phaseStats.chase;
+      const chaseSpeed = this.creature.attackCooldown > 0.9 ? 1.9 : phaseStats.chase;
       this.creature.speed = chaseSpeed;
       this.moveCreaturePath(aimX, aimZ, chaseSpeed, dt, now, true);
 
@@ -2170,7 +2170,7 @@ export class GameEngine {
         !blockedByPallet &&
         (bestDist < 1.05 ||
           hasLineOfSight(this.map, this.creature.x, this.creature.z, bestTarget.x, bestTarget.z, this.doors));
-      if (bestDist < 1.65 && canReachBonk && this.creature.attackCooldown <= 0) {
+      if (bestDist < 1.55 && canReachBonk && this.creature.attackCooldown <= 0) {
         if (bestTarget.status === 'downed') {
           this.chairSurvivor(bestTarget);
         } else {
@@ -2198,7 +2198,7 @@ export class GameEngine {
             return;
           }
         }
-        this.moveCreaturePath(this.lastSeenPos.x, this.lastSeenPos.z, 3.8, dt, now, true);
+        this.moveCreaturePath(this.lastSeenPos.x, this.lastSeenPos.z, 3.45, dt, now, true);
         return;
       }
       this.creature.behavior = 'patrol';
@@ -2240,7 +2240,7 @@ export class GameEngine {
           this.creature.behavior = 'patrol';
           this.targetPos = this.pickShrineToGuard(now);
         } else {
-          const invSpeed = this.getEntityPhaseStats().patrol + 0.55;
+          const invSpeed = this.getEntityPhaseStats().patrol + 0.35;
           this.creature.speed = invSpeed;
           this.moveCreaturePath(this.targetPos.x, this.targetPos.z, invSpeed, dt, now, true);
         }

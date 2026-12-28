@@ -8,6 +8,11 @@ import {
   Check,
   Volume2,
   VolumeX,
+  Download,
+  X,
+  Share,
+  Smartphone,
+  Monitor,
 } from 'lucide-react';
 import { soundEngine } from '../audio/SoundEngine';
 
@@ -76,6 +81,58 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [draftName, setDraftName] = useState(playerName);
   const [eyeOffset, setEyeOffset] = useState({ x: 0, y: 0 });
   const [blinking, setBlinking] = useState(false);
+  const [isInstalledPwa, setIsInstalledPwa] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const nav = navigator as Navigator & { standalone?: boolean };
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: fullscreen)').matches ||
+      nav.standalone === true
+    );
+  });
+  const [hasNativePrompt, setHasNativePrompt] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? Boolean(window.__dlbInstallPrompt) : false
+  );
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
+
+  const isIOSDevice =
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+  useEffect(() => {
+    const onReady = () => setHasNativePrompt(Boolean(window.__dlbInstallPrompt));
+    const onInstalled = () => {
+      setHasNativePrompt(false);
+      setIsInstalledPwa(true);
+      setShowInstallGuide(false);
+    };
+    window.addEventListener('dlb-pwa-prompt-ready', onReady);
+    window.addEventListener('dlb-pwa-installed', onInstalled);
+    return () => {
+      window.removeEventListener('dlb-pwa-prompt-ready', onReady);
+      window.removeEventListener('dlb-pwa-installed', onInstalled);
+    };
+  }, []);
+
+  const handleInstallClick = async () => {
+    const promptEvt = window.__dlbInstallPrompt;
+    if (promptEvt) {
+      try {
+        await promptEvt.prompt();
+        const choice = await promptEvt.userChoice;
+        if (choice.outcome === 'accepted') {
+          window.__dlbInstallPrompt = null;
+          setHasNativePrompt(false);
+          setIsInstalledPwa(true);
+        }
+        return;
+      } catch {
+        // Fall back to manual install guide
+      }
+    }
+    setShowInstallGuide(true);
+  };
 
   useEffect(() => {
     const handleMove = (e: MouseEvent) => {
@@ -126,14 +183,32 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
       {/* Top Bar: Fixed height so toggling Rename NEVER shifts centered menu elements! */}
       <div className="flex items-center justify-between gap-2 shrink-0 h-9">
-        <button
-          onClick={onToggleMute}
-          className="flex items-center gap-1.5 h-9 px-2.5 bg-[#0c0c0f]/82 border border-zinc-700/70 text-zinc-300 hover:text-white hover:border-zinc-500 transition cursor-pointer text-[11px] uppercase tracking-wider"
-          title={muted ? 'Unmute Audio' : 'Mute Audio'}
-        >
-          {muted ? <VolumeX className="w-3.5 h-3.5 text-red-500" /> : <Volume2 className="w-3.5 h-3.5" />}
-          <span className="hidden sm:inline">{muted ? 'Muted' : 'Audio On'}</span>
-        </button>
+        <div className="flex items-center gap-1.5 h-9">
+          <button
+            onClick={onToggleMute}
+            className="flex items-center gap-1.5 h-9 px-2.5 bg-[#0c0c0f]/82 border border-zinc-700/70 text-zinc-300 hover:text-white hover:border-zinc-500 transition cursor-pointer text-[11px] uppercase tracking-wider"
+            title={muted ? 'Unmute Audio' : 'Mute Audio'}
+          >
+            {muted ? <VolumeX className="w-3.5 h-3.5 text-red-500" /> : <Volume2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{muted ? 'Muted' : 'Audio On'}</span>
+          </button>
+
+          {!isInstalledPwa && (
+            <button
+              type="button"
+              onClick={() => void handleInstallClick()}
+              className={`flex items-center gap-1.5 h-9 px-2.5 border transition cursor-pointer text-[11px] font-semibold uppercase tracking-wider ${
+                hasNativePrompt
+                  ? 'bg-red-950/90 hover:bg-red-900 border-red-500/80 text-red-100'
+                  : 'bg-[#0c0c0f]/82 hover:bg-zinc-900 border-zinc-700/70 hover:border-zinc-500 text-zinc-200'
+              }`}
+              title="Install Don't Look Back as an App (iOS, Android & PC)"
+            >
+              <Download className="w-3.5 h-3.5 text-red-400" />
+              <span>Install App</span>
+            </button>
+          )}
+        </div>
 
         {/* Player Profile (fixed height so Rename input causes 0px layout shift!) */}
         <div className="flex items-center gap-2 h-9 px-2.5 bg-[#0c0c0f]/82 border border-zinc-700/70 backdrop-blur-sm">
@@ -270,6 +345,93 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
         )}
       </div>
+
+      {/* Cross-Platform PWA Install Guide Modal (iOS Safari, Android & PC) */}
+      {showInstallGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setShowInstallGuide(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#0b0b0f] border border-red-900/70 shadow-2xl p-5 text-left"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-800">
+              <div className="flex items-center gap-2">
+                <Download className="w-4 h-4 text-red-400" />
+                <h2 className="font-horror text-base font-bold tracking-wider text-zinc-100">
+                  INSTALL DON&apos;T LOOK BACK
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInstallGuide(false)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs text-zinc-300 leading-relaxed">
+              {isIOSDevice ? (
+                <div className="rounded-xl bg-zinc-900/80 border border-zinc-800 p-3.5 space-y-2">
+                  <p className="flex items-center gap-2 font-bold text-red-300 uppercase tracking-wider text-[11px]">
+                    <Smartphone className="w-3.5 h-3.5" /> iPhone / iPad (Safari)
+                  </p>
+                  <p className="flex items-center gap-1.5">
+                    1. Tap the <Share className="w-3.5 h-3.5 inline text-sky-400" /> <strong className="text-white">Share</strong> button in Safari&apos;s toolbar.
+                  </p>
+                  <p>
+                    2. Scroll down and tap <strong className="text-white">&ldquo;Add to Home Screen&rdquo;</strong>.
+                  </p>
+                  <p>
+                    3. Tap <strong className="text-white">Add</strong> to launch full-screen like a native app.
+                  </p>
+                </div>
+              ) : isMobile ? (
+                <div className="rounded-xl bg-zinc-900/80 border border-zinc-800 p-3.5 space-y-2">
+                  <p className="flex items-center gap-2 font-bold text-red-300 uppercase tracking-wider text-[11px]">
+                    <Smartphone className="w-3.5 h-3.5" /> Android (Chrome / Edge)
+                  </p>
+                  <p>
+                    1. Tap the <strong className="text-white">&#8942; menu</strong> in the top-right corner of your browser.
+                  </p>
+                  <p>
+                    2. Tap <strong className="text-white">&ldquo;Install app&rdquo;</strong> or <strong className="text-white">&ldquo;Add to Home screen&rdquo;</strong>.
+                  </p>
+                  <p>
+                    3. Tap <strong className="text-white">Install</strong> — opens directly in fullscreen landscape.
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-zinc-900/80 border border-zinc-800 p-3.5 space-y-2">
+                  <p className="flex items-center gap-2 font-bold text-red-300 uppercase tracking-wider text-[11px]">
+                    <Monitor className="w-3.5 h-3.5" /> PC / Mac (Chrome / Edge)
+                  </p>
+                  <p>
+                    1. Click the <strong className="text-white">Install icon</strong> on the right side of the browser address bar.
+                  </p>
+                  <p>
+                    2. Or open the browser menu and select <strong className="text-white">&ldquo;Install DON&apos;T LOOK BACK&rdquo;</strong>.
+                  </p>
+                  <p className="text-[11px] text-zinc-400">
+                    On iPhone/iPad: open in Safari &rarr; Share &rarr; Add to Home Screen.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowInstallGuide(false)}
+              className="mt-4 w-full py-2.5 rounded-xl bg-red-900 hover:bg-red-800 border border-red-500 text-white text-xs font-bold uppercase tracking-widest cursor-pointer transition"
+            >
+              Got It
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

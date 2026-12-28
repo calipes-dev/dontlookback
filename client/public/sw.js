@@ -1,14 +1,33 @@
-const CACHE_NAME = 'dlb-shell-v3';
+const CACHE_NAME = 'dlb-shell-v4';
 const APP_SHELL = [
+  '/',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
+  '/icons/icon-maskable-192.png',
+  '/icons/icon-maskable-512.png',
   '/icons/apple-touch-icon-180.png',
 ];
 
+const OFFLINE_FALLBACK_HTML =
+  '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DON\'T LOOK BACK — Offline</title></head>' +
+  '<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050507;color:#e4e4e7;font-family:system-ui,sans-serif;text-align:center;padding:24px;">' +
+  '<div><h1 style="color:#f87171;letter-spacing:0.16em;margin:0 0 8px;">DON\'T LOOK BACK</h1>' +
+  '<p style="color:#a1a1aa;font-size:13px;margin:0 0 18px;">You appear to be offline. Reconnect to the internet and tap Retry.</p>' +
+  '<button onclick="location.reload()" style="background:#991b1b;color:#fff;border:1px solid #ef4444;padding:10px 22px;border-radius:10px;font-weight:700;cursor:pointer;">RETRY</button></div></body></html>';
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).catch(() => undefined)
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          APP_SHELL.map((url) =>
+            cache.add(url).catch(() => undefined)
+          )
+        )
+      )
+      .catch(() => undefined)
   );
   self.skipWaiting();
 });
@@ -38,7 +57,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Always network-first for HTML navigations AND hashed JS/CSS bundles so redeploys NEVER black-screen!
+  // Always network-first for HTML navigations AND hashed JS/CSS bundles so Vercel redeploys NEVER black-screen!
   if (request.mode === 'navigate' || url.pathname.startsWith('/assets/')) {
     event.respondWith(
       fetch(request)
@@ -51,12 +70,24 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(request))
+        .catch(async () => {
+          const cached = await caches.match(request);
+          if (cached) return cached;
+          if (request.mode === 'navigate') {
+            const shell = await caches.match('/');
+            if (shell) return shell;
+            return new Response(OFFLINE_FALLBACK_HTML, {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            });
+          }
+          return new Response('', { status: 503, statusText: 'Offline' });
+        })
     );
     return;
   }
 
-  // Stale-while-revalidate only for icons, textures & static media
+  // Stale-while-revalidate for icons, textures & static audio assets
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request)
@@ -67,7 +98,7 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached || new Response('', { status: 503, statusText: 'Offline' }));
       return cached || fetchPromise;
     })
   );

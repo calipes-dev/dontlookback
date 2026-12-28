@@ -252,7 +252,7 @@ export class BotAIController {
       }
     }
     // Slower, tenser 5-minute horror movement pace
-    const base = running ? 4.15 * roleMult : 2.85;
+    const base = running ? 4.2 * roleMult : 2.95;
     return base * hitBoost * supportBoost * aura;
   }
 

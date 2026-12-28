@@ -3876,13 +3876,13 @@ export class HorrorScene {
     if (hasHitAdrenaline) {
       // During post-1st-bonk adrenaline burst: NEVER drain stamina or block sprinting!
       this.isExhausted = false;
-      this.stamina = Math.min(100, this.stamina + dt * 10);
+      this.stamina = Math.min(100, this.stamina + dt * 12);
     } else if (wantsRun && !this.isExhausted && this.stamina > 2) {
-      this.stamina = Math.max(0, this.stamina - dt * 21);
+      this.stamina = Math.max(0, this.stamina - dt * 18);
       if (this.stamina <= 2) this.isExhausted = true;
     } else {
-      this.stamina = Math.min(100, this.stamina + dt * (isMoving ? 11 : 18));
-      if (this.isExhausted && this.stamina >= 25) this.isExhausted = false;
+      this.stamina = Math.min(100, this.stamina + dt * (isMoving ? 13 : 20));
+      if (this.isExhausted && this.stamina >= 20) this.isExhausted = false;
     }
 
     // After 1st bonk, moving without crouching automatically sprints at full Adrenaline speed (+55%)!
@@ -3893,7 +3893,7 @@ export class HorrorScene {
     // Terrain slowdown + Role speed + Post-1st-bonk Adrenaline (+55%) + Support Speed Boost (+34%) + Support Aura (+6%)
     const { gx: curGx, gz: curGz } = worldToGrid(this.pos.x, this.pos.z);
     const currentSurface: SurfaceType = this.map.surfaces[curGz]?.[curGx] ?? 'concrete';
-    const terrainMult = currentSurface === 'mud' ? 0.64 : currentSurface === 'water' ? 0.72 : 1.0;
+    const terrainMult = currentSurface === 'mud' ? 0.70 : currentSurface === 'water' ? 0.78 : 1.0;
 
     let supportAura = 1.0;
     for (const ally of this.roomState.players) {
@@ -3905,11 +3905,11 @@ export class HorrorScene {
       }
     }
 
-    // Balanced horror pacing (Walk 2.85, Sprint 4.25, Crouch 1.65, Crawl 0.95; +55% Adrenaline escape after 1st bonk!)
+    // Balanced horror pacing (Walk 2.95, Sprint 4.30, Crouch 1.65, Crawl 0.95; +55% Adrenaline escape after 1st bonk!)
     const roleMult = SURVIVOR_ROLES[local.role]?.sprintSpeedMult ?? 1.0;
     const hitBoost = hasHitAdrenaline ? 1.55 : 1.0;
     const speedBoost = local.speedBoostTimer > 0 ? 1.34 : 1.0;
-    const baseSpeed = isDowned ? 0.95 : isCrouching ? 1.65 : isRunning ? 4.25 * roleMult : 2.85;
+    const baseSpeed = isDowned ? 0.95 : isCrouching ? 1.65 : isRunning ? 4.3 * roleMult : 2.95;
     const speed = baseSpeed * hitBoost * speedBoost * supportAura * terrainMult;
 
     // Kinetic FOV kick: widens strongly during Post-1st-Bonk Adrenaline burst (83°) & Support Speed Boost (80°)!

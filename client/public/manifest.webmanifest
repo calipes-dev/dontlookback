@@ -1,13 +1,16 @@
 {
+  "id": "/",
   "name": "DON'T LOOK BACK",
   "short_name": "Don't Look Back",
   "description": "3D multiplayer horror survival game by Bryan Kim Calipes. Hide, listen, recite scripture, and escape.",
-  "start_url": "/",
+  "start_url": "/?source=pwa",
   "scope": "/",
-  "display": "fullscreen",
+  "display": "standalone",
+  "display_override": ["fullscreen", "standalone", "minimal-ui"],
   "orientation": "landscape",
   "background_color": "#050507",
   "theme_color": "#050507",
+  "prefer_related_applications": false,
   "categories": ["games", "entertainment"],
   "icons": [
     {
@@ -21,6 +24,12 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "/icons/icon-maskable-512.png",

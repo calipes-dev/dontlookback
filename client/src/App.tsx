@@ -18,7 +18,7 @@ import { MainMenu } from './components/MainMenu';
 import { SettingsModal } from './components/SettingsModal';
 import { LobbyModal } from './components/LobbyModal';
 import { GameHUD } from './components/GameHUD';
-import { GameOverModal } from './components/GameOverModal';
+import { MatchResultScreen } from './components/MatchResultScreen';
 import { RotateDeviceOverlay } from './components/RotateDeviceOverlay';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { LoadingOverlay } from './components/LoadingOverlay';
@@ -840,6 +840,22 @@ export const App: React.FC = () => {
 
   const isPlaying = room?.phase === 'playing' || room?.phase === 'loading';
   const isEnded = room?.phase === 'ended';
+  const showResultScreen = Boolean(isEnded && showGameOverDelayed && room && localId);
+
+  // Redirect cleanly to #/results screen when a match finishes (and restore root URL when returning!)
+  useEffect(() => {
+    try {
+      if (showResultScreen) {
+        if (window.location.hash !== '#/results') {
+          window.history.replaceState(null, '', '#/results');
+        }
+      } else if (window.location.hash === '#/results') {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      }
+    } catch {
+      // ignore history restrictions
+    }
+  }, [showResultScreen]);
 
   const unlockMediaAndVerseSpeech = () => {
     voiceChatRef.current?.unlockAudio();
@@ -862,10 +878,10 @@ export const App: React.FC = () => {
       onPointerDown={unlockMediaAndVerseSpeech}
       onTouchStart={unlockMediaAndVerseSpeech}
     >
-      {/* 3D WebGL Canvas Mount */}
+      {/* 3D WebGL Canvas Mount (hidden when redirected to the dedicated full-screen Match Result Screen!) */}
       <div
         ref={mountRef}
-        className={`absolute inset-0 w-full h-full ${isPlaying ? '' : 'pointer-events-none'}`}
+        className={`absolute inset-0 w-full h-full ${showResultScreen ? 'hidden' : isPlaying ? '' : 'pointer-events-none'}`}
       />
 
       {/* Subtle atmospheric vignette on menus */}
@@ -1015,13 +1031,14 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Game Over Screen */}
-      {isEnded && showGameOverDelayed && room && localId && (
-        <GameOverModal
+      {/* Dedicated Full-Screen Match Result Page (replaces modal on Win / Lose / Draw!) */}
+      {showResultScreen && room && localId && (
+        <MatchResultScreen
           room={room}
           localId={localId}
           onPlayAgain={() => handleStartGame()}
           onReturnToLobby={handleReturnLobby}
+          onBackToMenu={handleLeaveRoom}
         />
       )}
 

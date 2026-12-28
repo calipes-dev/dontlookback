@@ -75,9 +75,34 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+// Capture beforeinstallprompt IMMEDIATELY at boot so Android/PC Install App button never misses it!
+declare global {
+  interface BeforeInstallPromptEvent extends Event {
+    readonly platforms: string[];
+    readonly userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+    prompt(): Promise<void>;
+  }
+  interface Window {
+    __dlbInstallPrompt?: BeforeInstallPromptEvent | null;
+  }
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  window.__dlbInstallPrompt = e as BeforeInstallPromptEvent;
+  window.dispatchEvent(new Event('dlb-pwa-prompt-ready'));
+});
+
+window.addEventListener('appinstalled', () => {
+  window.__dlbInstallPrompt = null;
+  window.dispatchEvent(new Event('dlb-pwa-installed'));
+});
+
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => undefined);
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .catch(() => undefined);
   });
 }
 
