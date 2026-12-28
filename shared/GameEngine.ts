@@ -845,7 +845,7 @@ export class GameEngine {
         }
         this.activeChannels.set(id, { kind: 'shrine', targetId: sh.id, startX: p.x, startZ: p.z });
         p.actionLabel = 'Cleansing Shrine';
-        p.actionProgress = Math.round(sh.progress);
+        p.actionProgress = Math.round(sh.progress * 10) / 10;
         this.broadcastState();
         return;
       }
@@ -860,7 +860,7 @@ export class GameEngine {
           }
           this.activeChannels.set(id, { kind: 'gate', targetId: gate.id, startX: p.x, startZ: p.z });
           p.actionLabel = `Unlocking ${gate.label}`;
-          p.actionProgress = Math.round(gate.unlockProgress);
+          p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
           this.broadcastState();
           return;
         }
@@ -881,7 +881,7 @@ export class GameEngine {
         }
         this.activeChannels.set(id, { kind: 'chest', targetId: chest.id, startX: p.x, startZ: p.z });
         p.actionLabel = 'Opening Chest';
-        p.actionProgress = Math.max(1, Math.round(chest.openProgress));
+        p.actionProgress = Math.max(0.1, Math.round(chest.openProgress * 10) / 10);
         this.broadcastState();
         return;
       }
@@ -1006,7 +1006,7 @@ export class GameEngine {
         this.advanceShrine(sh, 3, p);
       } else {
         sh.progress = Math.max(0, sh.progress - 4);
-        p.actionProgress = Math.round(sh.progress);
+        p.actionProgress = Math.round(sh.progress * 10) / 10;
         this.registerNoise(sh.x, sh.z, 34);
         this.emitEvent({
           id: `evt_sc_${Date.now()}`,
@@ -1026,7 +1026,7 @@ export class GameEngine {
       if (outcome === 'great') {
         p.score += 75;
         gate.unlockProgress = Math.min(100, gate.unlockProgress + 8);
-        p.actionProgress = Math.round(gate.unlockProgress);
+        p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
         this.emitEvent({
           id: `evt_sc_${Date.now()}`,
           type: 'skill_check_great',
@@ -1040,10 +1040,10 @@ export class GameEngine {
       } else if (outcome === 'good') {
         p.score += 25;
         gate.unlockProgress = Math.min(100, gate.unlockProgress + 3);
-        p.actionProgress = Math.round(gate.unlockProgress);
+        p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
       } else {
         gate.unlockProgress = Math.max(0, gate.unlockProgress - 4);
-        p.actionProgress = Math.round(gate.unlockProgress);
+        p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
         this.registerNoise(gate.x, gate.z, 34);
         this.emitEvent({
           id: `evt_sc_${Date.now()}`,
@@ -1303,7 +1303,7 @@ export class GameEngine {
   private advanceShrine(sh: ShrineData, amount: number, p: PlayerState): void {
     if (sh.completed) return;
     sh.progress = Math.min(100, sh.progress + amount);
-    p.actionProgress = Math.round(sh.progress);
+    p.actionProgress = Math.round(sh.progress * 10) / 10;
     if (sh.progress >= 100) {
       sh.completed = true;
       this.shrinesCompleted += 1;
@@ -1687,7 +1687,7 @@ export class GameEngine {
               100,
               gate.unlockProgress + 4.2 * roleDef.decodeSpeedMult * dt
             );
-            p.actionProgress = Math.round(gate.unlockProgress);
+            p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
             if (gate.unlockProgress >= 100) {
               gate.isOpen = true;
               this.activeChannels.delete(p.id);
@@ -1717,7 +1717,8 @@ export class GameEngine {
             p.actionLabel = null;
             p.actionProgress = 0;
           } else {
-            p.actionProgress = Math.min(100, p.actionProgress + 42 * roleDef.rescueSpeedMult * dt);
+            p.actionProgress =
+              Math.round(Math.min(100, p.actionProgress + 42 * roleDef.rescueSpeedMult * dt) * 10) / 10;
             if (p.actionProgress >= 100) {
               ch.occupantId = null;
               victim.chairId = null;
@@ -1751,7 +1752,8 @@ export class GameEngine {
             p.actionLabel = null;
             p.actionProgress = 0;
           } else {
-            p.actionProgress = Math.min(100, p.actionProgress + 26 * roleDef.reviveSpeedMult * dt);
+            p.actionProgress =
+              Math.round(Math.min(100, p.actionProgress + 26 * roleDef.reviveSpeedMult * dt) * 10) / 10;
             if (p.actionProgress >= 100) {
               victim.status = 'alive';
               victim.hearts = 0.5;
@@ -1781,7 +1783,7 @@ export class GameEngine {
             p.actionProgress = 0;
           } else {
             chest.openProgress = Math.min(100, chest.openProgress + 46 * dt);
-            p.actionProgress = Math.round(chest.openProgress);
+            p.actionProgress = Math.round(chest.openProgress * 10) / 10;
             if (chest.openProgress >= 100) {
               chest.opened = true;
               this.activeChannels.delete(p.id);

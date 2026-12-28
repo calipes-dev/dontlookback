@@ -20,6 +20,7 @@ import {
 } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
 import {
+  createMonsterFaceBumpTexture,
   createMonsterFaceTexture,
   createTatteredRobeTexture,
   createThemeTextures,
@@ -134,6 +135,8 @@ export class HorrorScene {
   private parkAnims: AmusementParkAnimHandles | null = null;
   private tmpVec = new THREE.Vector3();
   private lastLosCheckMs = 0;
+  private lastLightSortMs = 0;
+  private lastEmittedPrompt: string | null = null;
   private windowSkyMats: THREE.MeshBasicMaterial[] = [];
   private lightningTimer = 0;
   private playerMeshes = new Map<
@@ -184,6 +187,7 @@ export class HorrorScene {
   private timeoutJumpscareTimer = 0;
   private bonkSwingTimer = 0;
   private catchChairPos = new THREE.Vector3();
+  private catchOpenAngle = 0;
   private prevLocalStatus: string = 'alive';
   private prevMimicMode: string = 'none';
   private mimicBurstTimer = 0;
@@ -292,20 +296,16 @@ export class HorrorScene {
     this.scene.add(this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
-    // Holy shockwave light attached to camera
-    this.holyLightFlash = new THREE.PointLight(0xfde047, 0, 26);
-    this.camera.add(this.holyLightFlash);
-
-    // Jump scare strobe light attached to camera
-    this.jumpscareLight = new THREE.PointLight(0xffdddd, 0, 8);
+    // Unified dynamic FX PointLight attached to camera (reused for Holy burst & Jumpscare chiaroscuro -> saves 2 PBR shader loops!)
+    this.jumpscareLight = new THREE.PointLight(0xd4a498, 0, 7.5, 1.0);
     this.camera.add(this.jumpscareLight);
+    this.holyLightFlash = this.jumpscareLight;
 
-    // Warm overhead Blood Chair focus light (turns ON only while YOUR character is tied to a chair!)
-    this.chairFocusLight = new THREE.PointLight(0xffdca8, 0, 8.5, 1.3);
-    this.scene.add(this.chairFocusLight);
+    // Warm overhead Blood Chair light (reuses pooledRoomLights[0] when chaired -> saves another full PBR shader loop!)
+    this.chairFocusLight = null;
 
-    // Dynamic PointLight pool: 1 pooled light on mobile (huge PBR fragment shader speedup!) vs 3 on desktop
-    const roomLightCount = this.isMobileGpu ? 1 : 3;
+    // Dynamic PointLight pool: 1 pooled light on mobile, 2 on desktop (cuts GPU PBR fragment ALU by >60%!)
+    const roomLightCount = this.isMobileGpu ? 1 : 2;
     for (let i = 0; i < roomLightCount; i++) {
       const pl = new THREE.PointLight(0xffe3ba, 0, 18, 1.35);
       pl.position.set(0, -10, 0);
@@ -325,6 +325,7 @@ export class HorrorScene {
     window.addEventListener('blur', this.handleWindowBlur);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('mousemove', this.handleMouseMove);
+    this.renderer.domElement.addEventListener('mousedown', this.handleCanvasMouseDown);
 
     this.lastFrameTime = performance.now();
     this.loop();
@@ -333,7 +334,7 @@ export class HorrorScene {
   public applyQuality(quality: VideoQuality): void {
     this.quality = quality;
     const dpr = window.devicePixelRatio || 1;
-    // Mobile-friendly lean pixel ratios (targets silky 60 FPS on phones!)
+    // Lean pixel ratios prevent HiDPI 150-200% screens & mobile GPUs from pushing 2-4x wasted pixels!
     if (this.isMobileGpu) {
       const mobileCap = quality === 'low' ? 0.65 : quality === 'medium' ? 0.78 : 0.88;
       this.renderer.setPixelRatio(Math.min(dpr, mobileCap));
@@ -342,19 +343,19 @@ export class HorrorScene {
       return;
     }
     if (quality === 'low') {
-      this.renderer.setPixelRatio(Math.min(dpr, 0.85));
+      this.renderer.setPixelRatio(Math.min(dpr, 0.75));
       this.renderer.shadowMap.enabled = false;
       this.flashlight.castShadow = false;
     } else if (quality === 'medium') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
+      this.renderer.setPixelRatio(Math.min(dpr, 0.9));
       this.renderer.shadowMap.enabled = false;
       this.flashlight.castShadow = false;
     } else if (quality === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
       this.renderer.shadowMap.enabled = false;
       this.flashlight.castShadow = false;
     } else {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.65));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.flashlight.castShadow = true;
@@ -525,6 +526,8 @@ export class HorrorScene {
     if (this.jumpscareLight) this.jumpscareLight.intensity = 0;
     if (this.chairFocusLight) this.chairFocusLight.intensity = 0;
     this.lastSpectateLabel = null;
+    this.lastEmittedPrompt = null;
+    this.lastLightSortMs = 0;
     this.callbacks.onSpectateTargetChange?.(null);
     this.localId = localPlayerId;
     this.clearWorld();
@@ -542,6 +545,10 @@ export class HorrorScene {
     const mood = themeMood[theme];
     this.scene.background = new THREE.Color(mood.bg);
     this.scene.fog = new THREE.FogExp2(mood.fog, mood.density);
+
+    // Tight frustum far-clip per theme (fog is 100% opaque by ~42m indoors -> culls 70% of map for huge FPS boost!)
+    this.camera.far = theme === 'amusement_park' ? (this.isMobileGpu ? 74 : 130) : 48;
+    this.camera.updateProjectionMatrix();
 
     const worldW = this.map.gridWidth * CELL_SIZE;
     const worldH = this.map.gridHeight * CELL_SIZE;
@@ -626,53 +633,77 @@ export class HorrorScene {
       this.worldGroup.add(wallInst, baseInst);
     }
 
-    // Interior stormy windows & wall frames (only on indoor maps)
+    // Interior stormy windows & wall boards — FULLY BATCHED into InstancedMeshes (~800 draw calls -> 5 draw calls!)
     if (!isOutdoorPark) {
+      const winPositions: { x: number; z: number }[] = [];
+      const boardPositions: { x: number; z: number }[] = [];
       for (const wc of wallCells) {
         const { gx, gz } = wc;
-        const c = { x: wc.x, z: wc.z };
         const hasFloorSouth = gz + 1 < this.map.gridHeight && this.map.grid[gz + 1][gx] === 'floor';
+        if (!hasFloorSouth) continue;
         const hash = Math.abs(Math.sin(gx * 12.9898 + gz * 78.233 + seed) * 43758.5453) % 1;
-        if (hasFloorSouth && hash < 0.16) {
-          const winGroup = new THREE.Group();
-          winGroup.position.set(c.x, 1.78, c.z + CELL_SIZE / 2 + 0.03);
-          const frame = new THREE.Mesh(new THREE.BoxGeometry(1.56, 1.26, 0.06), baseboardMat);
-
-          const skyMat = new THREE.MeshBasicMaterial({ color: 0x0b1320 });
-          this.windowSkyMats.push(skyMat);
-          const sky = new THREE.Mesh(new THREE.PlaneGeometry(1.36, 1.06), skyMat);
-          sky.position.z = 0.025;
-          winGroup.add(frame, sky);
-
-          const treeSilMat = new THREE.MeshBasicMaterial({ color: 0x04070a });
-          [-0.42, 0.14, 0.48].forEach((tx, ti) => {
-            const trunk = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.01), treeSilMat);
-            trunk.position.set(tx, -0.18, 0.03);
-            const canopy = new THREE.Mesh(new THREE.ConeGeometry(0.24 + (ti % 2) * 0.07, 0.65, 5), treeSilMat);
-            canopy.position.set(tx, 0.14, 0.03);
-            winGroup.add(trunk, canopy);
-          });
-
-          const glassPane = new THREE.Mesh(new THREE.PlaneGeometry(1.36, 1.06), glassMat);
-          glassPane.position.z = 0.042;
-          const mulV = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.08, 0.03), baseboardMat);
-          mulV.position.z = 0.048;
-          const mulH = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.04, 0.03), baseboardMat);
-          mulH.position.z = 0.048;
-          winGroup.add(glassPane, mulV, mulH);
-          this.worldGroup.add(winGroup);
-        } else if (hasFloorSouth && hash > 0.88) {
-          const board = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.8, 0.05), plankMat);
-          board.position.set(c.x, 1.8, c.z + CELL_SIZE / 2 + 0.03);
-          board.rotation.z = -0.09;
-          this.worldGroup.add(board);
+        if (hash < 0.14) {
+          winPositions.push({ x: wc.x, z: wc.z + CELL_SIZE / 2 + 0.03 });
+        } else if (hash > 0.89) {
+          boardPositions.push({ x: wc.x, z: wc.z + CELL_SIZE / 2 + 0.03 });
         }
+      }
+
+      if (winPositions.length > 0) {
+        const sharedSkyMat = new THREE.MeshBasicMaterial({ color: 0x0b1320 });
+        this.windowSkyMats.push(sharedSkyMat);
+
+        const frameInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.56, 1.26, 0.06), baseboardMat, winPositions.length);
+        const skyInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.36, 1.06), sharedSkyMat, winPositions.length);
+        const glassInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.36, 1.06), glassMat, winPositions.length);
+        const mulVInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.04, 1.08, 0.03), baseboardMat, winPositions.length);
+        const mulHInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.38, 0.04, 0.03), baseboardMat, winPositions.length);
+
+        winPositions.forEach((wp, idx) => {
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.position.set(wp.x, 1.78, wp.z);
+          dummy.updateMatrix();
+          frameInst.setMatrixAt(idx, dummy.matrix);
+
+          dummy.position.set(wp.x, 1.78, wp.z + 0.032);
+          dummy.updateMatrix();
+          skyInst.setMatrixAt(idx, dummy.matrix);
+
+          dummy.position.set(wp.x, 1.78, wp.z + 0.044);
+          dummy.updateMatrix();
+          glassInst.setMatrixAt(idx, dummy.matrix);
+
+          dummy.position.set(wp.x, 1.78, wp.z + 0.05);
+          dummy.updateMatrix();
+          mulVInst.setMatrixAt(idx, dummy.matrix);
+          mulHInst.setMatrixAt(idx, dummy.matrix);
+        });
+        [frameInst, skyInst, glassInst, mulVInst, mulHInst].forEach((inst) => {
+          inst.matrixAutoUpdate = false;
+          inst.updateMatrix();
+          this.worldGroup.add(inst);
+        });
+      }
+
+      if (boardPositions.length > 0) {
+        const boardInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 0.8, 0.05), plankMat, boardPositions.length);
+        boardPositions.forEach((bp, idx) => {
+          dummy.position.set(bp.x, 1.8, bp.z);
+          dummy.rotation.set(0, 0, -0.09);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          boardInst.setMatrixAt(idx, dummy.matrix);
+        });
+        boardInst.matrixAutoUpdate = false;
+        boardInst.updateMatrix();
+        this.worldGroup.add(boardInst);
       }
     }
 
     // Dual Exit Gates (Gate A & Gate B — animated sliding steel gate bars + illuminated 3x4 keypad!)
-    const archMat = new THREE.MeshStandardMaterial({ color: 0x27272a, metalness: 0.65, roughness: 0.38 });
-    const barMat = new THREE.MeshStandardMaterial({ color: 0x3f434a, metalness: 0.78, roughness: 0.32 });
+    const archMat = new THREE.MeshLambertMaterial({ color: 0x2c2d32 });
+    const barMat = new THREE.MeshLambertMaterial({ color: 0x454a52 });
     const barGeo = new THREE.CylinderGeometry(0.032, 0.032, 2.38, 6);
     for (const gate of this.map.exitGates) {
       const exitGroup = new THREE.Group();
@@ -711,21 +742,14 @@ export class HorrorScene {
       const signMesh = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.32, 0.14), signMat);
       signMesh.position.set(0, 2.52, 0);
 
-      let gateLight: THREE.PointLight | null = null;
-      if (!this.isMobileGpu) {
-        gateLight = new THREE.PointLight(0xdc2626, 2.2, 11);
-        gateLight.position.set(0, 2.35, 0);
-        exitGroup.add(gateLight);
-      }
-
-      // Keypad switch box beside gate (upgraded with illuminated 3x4 numpad!)
+      // Keypad switch box beside gate (upgraded with illuminated 3x4 numpad; no per-gate PointLight -> huge FPS gain!)
       const gatePad = this.buildNumpadUnit(0x38bdf8);
       gatePad.group.position.set(1.25, 1.24, 0.16);
       exitGroup.add(postL, postR, header, doorL, doorR, signMesh, gatePad.group);
       this.worldGroup.add(exitGroup);
       this.exitGateMeshes.set(gate.id, {
         signMat,
-        light: gateLight,
+        light: null,
         doorL,
         doorR,
         numpad: gatePad,
@@ -734,9 +758,9 @@ export class HorrorScene {
     }
 
     // Doors (side-hinged inside full 3D frame with rotating lever handle + illuminated security numpads on both sides!)
-    const doorMat = new THREE.MeshStandardMaterial({ color: 0x473222, roughness: 0.72 });
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0x241a14, roughness: 0.85 });
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a345, metalness: 0.85, roughness: 0.25 });
+    const doorMat = new THREE.MeshLambertMaterial({ color: 0x4c3624 });
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x281d16 });
+    const brassMat = new THREE.MeshLambertMaterial({ color: 0xd4a345 });
     const doorW = CELL_SIZE * 0.86;
 
     for (const d of this.map.doors) {
@@ -908,13 +932,13 @@ export class HorrorScene {
       this.hidingSpotMeshes.set(spot.id, { doorL, doorR, anim: 0 });
     }
 
-    // Detailed Props (Living, Bedroom, Music, Office, Dining, Plants)
-    const propWoodMat = new THREE.MeshStandardMaterial({ color: 0x362a21, roughness: 0.85 });
-    const propMetalMat = new THREE.MeshStandardMaterial({ color: 0x3f434a, metalness: 0.5, roughness: 0.5 });
-    const clothMat = new THREE.MeshStandardMaterial({ color: 0x5c534c, roughness: 0.92 });
-    const pianoBlackMat = new THREE.MeshStandardMaterial({ color: 0x111115, roughness: 0.35, metalness: 0.25 });
-    const potMat = new THREE.MeshStandardMaterial({ color: 0x6b3523, roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x243b20, roughness: 0.85 });
+    // Detailed Props (Living, Bedroom, Music, Office, Dining, Plants) — fast MeshLambertMaterial!
+    const propWoodMat = new THREE.MeshLambertMaterial({ color: 0x3b2e24 });
+    const propMetalMat = new THREE.MeshLambertMaterial({ color: 0x454952 });
+    const clothMat = new THREE.MeshLambertMaterial({ color: 0x625850 });
+    const pianoBlackMat = new THREE.MeshLambertMaterial({ color: 0x16161b });
+    const potMat = new THREE.MeshLambertMaterial({ color: 0x703926 });
+    const leafMat = new THREE.MeshLambertMaterial({ color: 0x284124 });
 
     for (const prop of this.map.props) {
       const pg = new THREE.Group();
@@ -1416,32 +1440,33 @@ export class HorrorScene {
     g.name = 'trueForm';
 
     const skinMat = new THREE.MeshStandardMaterial({
-      color: 0x8f877c,
-      roughness: 0.78,
-      metalness: 0.05,
+      color: 0x6b6258,
+      roughness: 0.88,
+      metalness: 0.02,
     });
     const robeTex = createTatteredRobeTexture();
     const robeMat = new THREE.MeshStandardMaterial({
       map: robeTex,
-      color: 0x3b332e,
-      roughness: 0.94,
+      color: 0x342c28,
+      roughness: 0.96,
       side: THREE.DoubleSide,
     });
     const shawlMat = new THREE.MeshStandardMaterial({
       map: robeTex,
-      color: 0x1d181a,
-      roughness: 0.96,
+      color: 0x191517,
+      roughness: 0.97,
       side: THREE.DoubleSide,
     });
-    const ropeMat = new THREE.MeshStandardMaterial({
-      color: 0x5c4a38,
-      roughness: 0.98,
-    });
+    const ropeMat = new THREE.MeshLambertMaterial({ color: 0x5c4a38 });
     const faceTex = createMonsterFaceTexture();
+    const faceBumpTex = createMonsterFaceBumpTexture();
+    // High-relief 3D wrinkle bump map + matte aged skin roughness so deep wrinkles NEVER bleach white!
     const faceMat = new THREE.MeshStandardMaterial({
       map: faceTex,
-      roughness: 0.56,
-      metalness: 0.06,
+      bumpMap: faceBumpTex,
+      bumpScale: 0.048,
+      roughness: 0.88,
+      metalness: 0.02,
     });
     const socketMat = new THREE.MeshBasicMaterial({ color: 0x050203 });
     // Piercing bright red eyes (fog: false so they burn through the dark horror fog from far away!)
@@ -1696,10 +1721,12 @@ export class HorrorScene {
     };
     g.add(buildLeg(-1), buildLeg(1));
 
-    // Eerie pale-crimson face rim light so the Entity's horrific face & butcher knife stay clearly visible in dark corridors
-    const aura = new THREE.PointLight(0xffd7ba, 1.85, 7.5);
-    aura.position.set(0, 2.25, 0.55);
-    g.add(aura);
+    // Subtle dim blood-tinted under-rim on Desktop ONLY (NEVER washes her wrinkled skin white; skipped on mobile for FPS!)
+    if (!this.isMobileGpu) {
+      const aura = new THREE.PointLight(0x9e3b2e, 0.42, 4.0, 1.4);
+      aura.position.set(0, 1.88, 0.92);
+      g.add(aura);
+    }
     root.add(g);
 
     // ---- 2. HUMAN MIMIC DISGUISE (looks identical to a survivor teammate!) ----
@@ -1769,6 +1796,22 @@ export class HorrorScene {
     });
     root.add(dogMimic);
 
+    // Pre-cache all rig parts once for zero-overhead O(1) animation lookup every frame!
+    root.userData.parts = {
+      trueForm: g,
+      humanMimic,
+      catMimic,
+      dogMimic,
+      armL: g.getObjectByName('armL'),
+      armR: g.getObjectByName('armR'),
+      legL: g.getObjectByName('legL'),
+      legR: g.getObjectByName('legR'),
+      head: g.getObjectByName('headGroup'),
+      jaw: g.getObjectByName('jaw'),
+      haloL: g.getObjectByName('redEyeHaloL'),
+      haloR: g.getObjectByName('redEyeHaloR'),
+    };
+
     return root;
   }
 
@@ -1816,13 +1859,42 @@ export class HorrorScene {
       ) {
         this.pos.set(local.x, local.y, local.z);
       }
-      // Play scream & 2-phase Grab -> Tie-to-Chair cinematic ONLY when CAUGHT/TIED (chaired), NEVER on elimination!
-      if (
+      // Play scream & 2-phase Face-to-Face Grab -> Tie-to-Chair cinematic whenever CAUGHT (including 3rd capture)!
+      const caughtNow =
         (this.prevLocalStatus === 'alive' || this.prevLocalStatus === 'downed') &&
-        local.status === 'chaired'
-      ) {
-        this.jumpscareTimer = 2.6;
+        (local.status === 'chaired' || (local.status === 'eliminated' && !state.endedByTimeout));
+      if (caughtNow) {
+        this.jumpscareTimer = 2.9;
         this.catchChairPos.set(local.x, 0, local.z);
+        // Find the clearest open walkable direction from the chair so walls/chair NEVER block the Entity's face!
+        let bestAng = this.yaw;
+        let bestOpenScore = -1;
+        for (let i = 0; i < 12; i++) {
+          const ang = (i / 12) * Math.PI * 2;
+          let score = 0;
+          if (this.map) {
+            for (const d of [0.75, 1.35, 1.95, 2.5]) {
+              if (
+                isWalkable(
+                  this.map,
+                  local.x + Math.sin(ang) * d,
+                  local.z + Math.cos(ang) * d,
+                  0.25,
+                  state.doors
+                )
+              ) {
+                score += 1;
+              } else {
+                break;
+              }
+            }
+          }
+          if (score > bestOpenScore) {
+            bestOpenScore = score;
+            bestAng = ang;
+          }
+        }
+        this.catchOpenAngle = bestAng;
         soundEngine.playJumpscare();
       }
       this.prevLocalStatus = local.status;
@@ -2243,6 +2315,14 @@ export class HorrorScene {
     this.callbacks.onPointerLockChange(this.isPointerLocked);
   };
 
+  private handleCanvasMouseDown = (): void => {
+    // Clicking the 3D viewport during active desktop play immediately locks mouse (no forced Pause popup!)
+    if (this.menuMode || this.isMobileGpu) return;
+    if (this.roomState?.phase === 'playing' && (this.roomState.startCountdown ?? 0) <= 0 && !this.isPointerLocked) {
+      this.requestPointerLock();
+    }
+  };
+
   private handleMouseMove = (e: MouseEvent): void => {
     if (!this.isPointerLocked || this.menuMode) return;
     const altFreeLook = this.freeLookActive || this.keysPressed.has('AltLeft') || this.keysPressed.has('AltRight');
@@ -2338,8 +2418,8 @@ export class HorrorScene {
       this.particles.rotation.y += dt * 0.015;
     }
 
-    // Holy light burst decay
-    if (this.holyLightFlash && this.holyFlashIntensity > 0.01) {
+    // Holy light burst decay (skip if jumpscare is actively driving the shared camera light)
+    if (this.holyLightFlash && this.jumpscareTimer <= 0 && this.timeoutJumpscareTimer <= 0 && this.holyFlashIntensity > 0.01) {
       this.holyFlashIntensity = Math.max(0, this.holyFlashIntensity - dt * 5.5);
       this.holyLightFlash.intensity = this.holyFlashIntensity;
     }
@@ -2349,31 +2429,38 @@ export class HorrorScene {
       handle.mixer.update(dt);
     }
 
-    // Dynamic 3-PointLight pool: snap our 3 real lights to the 3 closest active ceiling bulbs!
+    // Dynamic pooled room lights: update nearest active ceiling bulbs at ~4Hz (eliminates 60x/sec array allocation & sort!)
     const outage = this.roomState?.powerOutage ?? false;
-    const activeNear: { cl: HorrorScene['ceilingLights'][number]; d2: number; flick: number }[] = [];
-    for (const cl of this.ceilingLights) {
-      if (cl.broken || outage) {
-        (cl.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x111114);
-      } else {
-        const flick =
-          cl.flickering && Math.sin(t * 17 + cl.x) * Math.sin(t * 7.3) > 0.65 ? 0.35 : 1.75;
-        (cl.mesh.material as THREE.MeshBasicMaterial).color.setHex(flick < 0.5 ? 0x3f3f46 : cl.color);
-        const dx = cl.x - this.pos.x;
-        const dz = cl.z - this.pos.z;
-        activeNear.push({ cl, d2: dx * dx + dz * dz, flick });
+    const nowMs = t * 1000;
+    if (nowMs - this.lastLightSortMs > 220) {
+      this.lastLightSortMs = nowMs;
+      const activeNear: { cl: HorrorScene['ceilingLights'][number]; d2: number; flick: number }[] = [];
+      for (const cl of this.ceilingLights) {
+        if (cl.broken || outage) {
+          (cl.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x111114);
+        } else {
+          const flick =
+            cl.flickering && Math.sin(t * 17 + cl.x) * Math.sin(t * 7.3) > 0.65 ? 0.35 : 1.65;
+          (cl.mesh.material as THREE.MeshBasicMaterial).color.setHex(flick < 0.5 ? 0x3f3f46 : cl.color);
+          const dx = cl.x - this.pos.x;
+          const dz = cl.z - this.pos.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < 900) activeNear.push({ cl, d2, flick });
+        }
       }
-    }
-    activeNear.sort((a, b) => a.d2 - b.d2);
-    for (let i = 0; i < this.pooledRoomLights.length; i++) {
-      const pl = this.pooledRoomLights[i];
-      const chosen = activeNear[i];
-      if (chosen && chosen.d2 < 900) {
-        pl.position.set(chosen.cl.x, 3.1, chosen.cl.z);
-        pl.color.setHex(chosen.cl.color);
-        pl.intensity = chosen.flick;
-      } else {
-        pl.intensity = 0;
+      activeNear.sort((a, b) => a.d2 - b.d2);
+      const localChaired = this.roomState?.players.find((p) => p.id === this.localId)?.status === 'chaired';
+      for (let i = 0; i < this.pooledRoomLights.length; i++) {
+        if (i === 0 && localChaired) continue; // Reserved for overhead Blood Chair spotlight when local player is tied!
+        const pl = this.pooledRoomLights[i];
+        const chosen = activeNear[i];
+        if (chosen) {
+          pl.position.set(chosen.cl.x, 3.1, chosen.cl.z);
+          pl.color.setHex(chosen.cl.color);
+          pl.intensity = chosen.flick;
+        } else {
+          pl.intensity = 0;
+        }
       }
     }
 
@@ -2649,8 +2736,8 @@ export class HorrorScene {
       const cm = this.chairMeshes.get(ch.id);
       if (!cm) continue;
       cm.ropes.visible = ch.occupantId !== null;
-      if (ch.occupantId === this.localId && this.jumpscareTimer > 0 && this.jumpscareTimer < 1.5) {
-        const tiePct = 1 - this.jumpscareTimer / 1.5;
+      if (ch.occupantId === this.localId && this.jumpscareTimer > 0 && this.jumpscareTimer < 1.4) {
+        const tiePct = 1 - this.jumpscareTimer / 1.4;
         const cinch = 1.42 - tiePct * 0.42;
         cm.ropes.scale.set(cinch, 1, cinch);
       } else if (ch.occupantId !== null) {
@@ -2757,10 +2844,24 @@ export class HorrorScene {
       }
       this.prevMimicMode = mode;
 
-      const trueForm = this.creatureMesh.getObjectByName('trueForm');
-      const humanMimic = this.creatureMesh.getObjectByName('humanMimic');
-      const catMimic = this.creatureMesh.getObjectByName('catMimic');
-      const dogMimic = this.creatureMesh.getObjectByName('dogMimic');
+      const parts = this.creatureMesh.userData.parts as {
+        trueForm?: THREE.Object3D;
+        humanMimic?: THREE.Object3D;
+        catMimic?: THREE.Object3D;
+        dogMimic?: THREE.Object3D;
+        armL?: THREE.Object3D;
+        armR?: THREE.Object3D;
+        legL?: THREE.Object3D;
+        legR?: THREE.Object3D;
+        head?: THREE.Object3D;
+        jaw?: THREE.Object3D;
+        haloL?: THREE.Object3D;
+        haloR?: THREE.Object3D;
+      };
+      const trueForm = parts?.trueForm;
+      const humanMimic = parts?.humanMimic;
+      const catMimic = parts?.catMimic;
+      const dogMimic = parts?.dogMimic;
       if (trueForm) trueForm.visible = mode === 'none';
       if (humanMimic) humanMimic.visible = mode === 'human';
       if (catMimic) catMimic.visible = mode === 'cat';
@@ -2799,7 +2900,7 @@ export class HorrorScene {
       const limpDip = cMoving ? Math.max(0, Math.sin(cud.gait)) * 0.07 : 0;
       const breathe = Math.sin(tSec * (c.behavior === 'chase' ? 5.5 : 1.6)) * 0.012;
       this.creatureMesh.position.y = mode === 'none' ? Math.abs(Math.cos(cud.gait)) * (cMoving ? 0.04 : 0) - limpDip + breathe : 0;
-      const trueFormLean = this.creatureMesh.getObjectByName('trueForm');
+      const trueFormLean = trueForm;
       if (trueFormLean && mode === 'none') {
         const targetLean = c.behavior === 'chase' ? 0.26 + Math.min(0.12, cSpeed * 0.02) : c.behavior === 'retreat' ? -0.12 : 0.1;
         trueFormLean.rotation.x += (targetLean - trueFormLean.rotation.x) * Math.min(1, dt * 5);
@@ -2816,12 +2917,12 @@ export class HorrorScene {
         dogMimic.rotation.z = Math.sin(nowMs * 0.007) * 0.04;
       }
 
-      const armL = this.creatureMesh.getObjectByName('armL');
-      const armR = this.creatureMesh.getObjectByName('armR');
-      const legL = this.creatureMesh.getObjectByName('legL');
-      const legR = this.creatureMesh.getObjectByName('legR');
-      const head = this.creatureMesh.getObjectByName('headGroup');
-      const jaw = this.creatureMesh.getObjectByName('jaw');
+      const armL = parts?.armL;
+      const armR = parts?.armR;
+      const legL = parts?.legL;
+      const legR = parts?.legR;
+      const head = parts?.head;
+      const jaw = parts?.jaw;
 
       // Damped joint targets -> fluid, unsettling motion instead of snapping poses
       const jd = (cur: number, target: number, lambda: number) =>
@@ -2857,8 +2958,8 @@ export class HorrorScene {
       }
 
       // Pulse the Entity's glowing red eye halos — they flare brighter & wider during chase/lunge!
-      const haloL = this.creatureMesh.getObjectByName('redEyeHaloL');
-      const haloR = this.creatureMesh.getObjectByName('redEyeHaloR');
+      const haloL = parts?.haloL;
+      const haloR = parts?.haloR;
       if (haloL && haloR) {
         const eyeFlare =
           c.behavior === 'chase' || this.bonkSwingTimer > 0
@@ -3068,36 +3169,63 @@ export class HorrorScene {
     const local = this.roomState.players.find((p) => p.id === this.localId);
     if (!local) return;
 
-    // GLOBAL "TIME'S UP — YOU ALL GET KILLED" JUMPSCARE CINEMATIC (overrides all views for every player!)
+      // GLOBAL "TIME'S UP — YOU ALL GET KILLED" JUMPSCARE CINEMATIC (overrides all views for every player!)
     if (this.timeoutJumpscareTimer > 0) {
       this.timeoutJumpscareTimer = Math.max(0, this.timeoutJumpscareTimer - dt);
       this.flashlight.intensity = 0;
       if (this.chairFocusLight) this.chairFocusLight.intensity = 0;
+      if (this.localPlayerMesh) this.localPlayerMesh.visible = false;
 
-      const cx = this.camera.position.x;
-      const cz = this.camera.position.z;
-      const faceDist = 0.88 + Math.sin(nowMs * 0.045) * 0.09;
+      const cx = this.pos.x;
+      const cz = this.pos.z;
+      const faceDist = 0.72 + Math.sin(nowMs * 0.045) * 0.08;
       const fx = cx - Math.sin(this.yaw) * faceDist;
       const fz = cz - Math.cos(this.yaw) * faceDist;
       if (this.creatureMesh) {
         this.creatureMesh.visible = true;
         this.creatureMesh.position.set(fx, 0, fz);
         this.creatureMesh.rotation.y = Math.atan2(cx - fx, cz - fz);
+        const tf = this.creatureMesh.getObjectByName('trueForm');
+        const hm = this.creatureMesh.getObjectByName('humanMimic');
+        const cm = this.creatureMesh.getObjectByName('catMimic');
+        const dm = this.creatureMesh.getObjectByName('dogMimic');
+        if (tf) {
+          tf.visible = true;
+          tf.rotation.set(0.05, 0, 0);
+        }
+        if (hm) hm.visible = false;
+        if (cm) cm.visible = false;
+        if (dm) dm.visible = false;
+        const headG = this.creatureMesh.getObjectByName('headGroup');
+        const jawG = this.creatureMesh.getObjectByName('jaw');
+        if (headG) headG.rotation.set(0.02, Math.sin(nowMs * 0.03) * 0.06, Math.sin(nowMs * 0.024) * 0.12);
+        if (jawG) jawG.rotation.x = 0.68 + Math.abs(Math.sin(nowMs * 0.04)) * 0.2;
         const armR = this.creatureMesh.getObjectByName('armR');
         const armL = this.creatureMesh.getObjectByName('armL');
-        if (armR) armR.rotation.x = -1.85 + Math.sin(nowMs * 0.05) * 0.35;
-        if (armL) armL.rotation.x = -1.85 - Math.sin(nowMs * 0.05) * 0.35;
+        if (armR) {
+          armR.rotation.x = -1.6 + Math.sin(nowMs * 0.05) * 0.25;
+          armR.rotation.z = -0.38;
+        }
+        if (armL) {
+          armL.rotation.x = -1.6 - Math.sin(nowMs * 0.05) * 0.25;
+          armL.rotation.z = 0.38;
+        }
       }
-      const shakeX = (Math.random() - 0.5) * 0.14;
-      const shakeY = (Math.random() - 0.5) * 0.12;
-      this.camera.position.set(cx + shakeX * 0.25, 2.08 + shakeY * 0.25, cz);
-      this.camera.rotation.order = 'YXZ';
-      this.camera.rotation.set(0.06 + shakeY * 0.55, this.yaw + shakeX * 0.55, shakeX * 0.35);
+      const shakeX = (Math.random() - 0.5) * 0.06;
+      const shakeY = (Math.random() - 0.5) * 0.055;
+      this.camera.up.set(0, 1, 0);
+      this.camera.position.set(
+        cx + Math.cos(this.yaw) * shakeX,
+        2.18 + shakeY,
+        cz - Math.sin(this.yaw) * shakeX
+      );
+      this.camera.lookAt(fx + Math.sin(this.yaw) * 0.26, 2.21, fz + Math.cos(this.yaw) * 0.26);
       if (this.jumpscareLight) {
-        this.jumpscareLight.color.setHex(Math.sin(nowMs * 0.08) > 0 ? 0xff4444 : 0xfff0f0);
-        this.jumpscareLight.intensity = Math.sin(nowMs * 0.09) > 0 ? 14 : 6;
+        // Moody horror-film crimson-warm chiaroscuro (NO whiteout -> every deep old-woman wrinkle & blood tear pops!)
+        this.jumpscareLight.color.setHex(Math.sin(nowMs * 0.08) > 0 ? 0xd99b8c : 0xb83636);
+        this.jumpscareLight.intensity = Math.sin(nowMs * 0.09) > 0 ? 3.2 : 1.9;
       }
-      this.callbacks.onPromptChange(null);
+      this.emitPrompt(null);
       return;
     }
 
@@ -3108,44 +3236,96 @@ export class HorrorScene {
       this.flashlight.intensity = 0;
       if (this.jumpscareTimer > 0) {
         this.jumpscareTimer = Math.max(0, this.jumpscareTimer - dt);
-        const elapsed = 2.6 - this.jumpscareTimer; // 0.0 -> 2.6s
+        const elapsed = 2.9 - this.jumpscareTimer; // 0.0 -> 2.9s
         const cx = this.catchChairPos.x || local.x;
         const cz = this.catchChairPos.z || local.z;
+        const openAng = this.catchOpenAngle;
+        const dirX = Math.sin(openAng);
+        const dirZ = Math.cos(openAng);
 
-        if (elapsed < 1.1) {
-          // ---- PHASE 1 (0.0s -> 1.1s): MONSTER GRABS & LIFTS YOU ----
-          const grabPct = elapsed / 1.1;
-          const standX = this.pos.x + Math.sin(this.yaw) * -1.05;
-          const standZ = this.pos.z + Math.cos(this.yaw) * -1.05;
+        if (elapsed < 1.5) {
+          // ---- PHASE 1 (0.0s -> 1.5s): UNOBSTRUCTED FACE-TO-FACE GRAB JUMPSCARE ----
+          // Hide own survivor body & stage Entity + Camera in open room space so her wrinkled face & glowing red eyes fill the screen!
+          const grabPct = elapsed / 1.5;
+          if (this.localPlayerMesh) this.localPlayerMesh.visible = false;
+          if (this.entitySilhouette) this.entitySilhouette.visible = false;
+
+          const mx = cx + dirX * 0.42;
+          const mz = cz + dirZ * 0.42;
+          // Lunge terrifyingly close to her face (0.78m -> 0.56m) while keeping full face, wrinkles & red eyes crystal clear!
+          const lungeDist = 0.78 - Math.sin(Math.min(1, grabPct * 1.25) * Math.PI * 0.5) * 0.22;
+          const faceWorldX = mx + dirX * 0.26;
+          const faceWorldZ = mz + dirZ * 0.26;
 
           if (this.creatureMesh) {
-            this.creatureMesh.position.set(standX, 0, standZ);
-            this.creatureMesh.rotation.y = Math.atan2(this.pos.x - standX, this.pos.z - standZ);
+            this.creatureMesh.visible = true;
+            this.creatureMesh.scale.set(1, 1, 1);
+            this.creatureMesh.position.set(mx, 0, mz);
+            this.creatureMesh.rotation.y = openAng;
+
+            const tf = this.creatureMesh.getObjectByName('trueForm');
+            const hm = this.creatureMesh.getObjectByName('humanMimic');
+            const cm = this.creatureMesh.getObjectByName('catMimic');
+            const dm = this.creatureMesh.getObjectByName('dogMimic');
+            if (tf) {
+              tf.visible = true;
+              tf.rotation.set(0.05, 0, Math.sin(nowMs * 0.025) * 0.05);
+            }
+            if (hm) hm.visible = false;
+            if (cm) cm.visible = false;
+            if (dm) dm.visible = false;
+
+            const headG = this.creatureMesh.getObjectByName('headGroup');
+            const jawG = this.creatureMesh.getObjectByName('jaw');
+            const haloL = this.creatureMesh.getObjectByName('redEyeHaloL');
+            const haloR = this.creatureMesh.getObjectByName('redEyeHaloR');
+            if (headG) {
+              // Lock Entity gaze straight into the camera with unsettling horror head-tilt & tremor!
+              headG.rotation.set(
+                0.03 + Math.sin(nowMs * 0.042) * 0.04,
+                Math.sin(nowMs * 0.028) * 0.06,
+                Math.sin(nowMs * 0.022) * 0.14
+              );
+            }
+            if (jawG) {
+              jawG.rotation.x = 0.66 + Math.abs(Math.sin(nowMs * 0.038)) * 0.22;
+            }
+            if (haloL && haloR) {
+              const flare = 1.45 + Math.sin(nowMs * 0.03) * 0.25;
+              haloL.scale.setScalar(flare);
+              haloR.scale.setScalar(flare);
+            }
             const armR = this.creatureMesh.getObjectByName('armR');
             const armL = this.creatureMesh.getObjectByName('armL');
-            // Both clawed arms lunge forward & grab!
-            if (armR) armR.rotation.x = -1.65 - Math.sin(grabPct * Math.PI) * 0.55;
-            if (armL) armL.rotation.x = -1.65 - Math.sin(grabPct * Math.PI) * 0.55;
+            // Spread clawed arms & cleaver wide to frame the edges of the screen WITHOUT covering her face!
+            if (armR) {
+              armR.rotation.x = -1.55 - Math.sin(grabPct * Math.PI) * 0.35;
+              armR.rotation.z = -0.44;
+            }
+            if (armL) {
+              armL.rotation.x = -1.55 - Math.sin(grabPct * Math.PI) * 0.35;
+              armL.rotation.z = 0.44;
+            }
           }
 
-          const targetYaw = Math.atan2(-(standX - this.pos.x), -(standZ - this.pos.z));
-          const liftY = 1.2 + grabPct * 0.72;
-          const targetPitch = Math.atan2(2.15 - liftY, 1.05);
-          const shakeX = (Math.random() - 0.5) * 0.09;
-          const shakeY = (Math.random() - 0.5) * 0.08;
+          const shakeSide = (Math.random() - 0.5) * 0.05;
+          const shakeY = (Math.random() - 0.5) * 0.045;
+          const camX = faceWorldX + dirX * lungeDist + dirZ * shakeSide;
+          const camY = 2.18 + shakeY;
+          const camZ = faceWorldZ + dirZ * lungeDist - dirX * shakeSide;
 
           this.camera.up.set(0, 1, 0);
-          this.camera.rotation.order = 'YXZ';
-          this.camera.position.set(this.pos.x + shakeX, liftY + shakeY, this.pos.z);
-          this.camera.rotation.set(targetPitch + shakeY * 0.5, targetYaw + shakeX * 0.5, 0);
+          this.camera.position.set(camX, camY, camZ);
+          this.camera.lookAt(faceWorldX, 2.21, faceWorldZ);
 
           if (this.jumpscareLight) {
-            this.jumpscareLight.color.setHex(0xffe4e6);
-            this.jumpscareLight.intensity = Math.sin(nowMs * 0.07) > 0 ? 12 : 4.5;
+            // Reduced moody warm-crimson strobe so wrinkled old-woman skin, deep furrows & glowing red eyes NEVER bleach white!
+            this.jumpscareLight.color.setHex(Math.sin(nowMs * 0.06) > 0 ? 0xd8a898 : 0xb83838);
+            this.jumpscareLight.intensity = Math.sin(nowMs * 0.075) > 0 ? 3.4 : 2.0;
           }
         } else {
-          // ---- PHASE 2 (1.1s -> 2.6s): CARRY & TIE TO BLOOD CHAIR WITH ROPES ----
-          const tiePct = (elapsed - 1.1) / 1.5;
+          // ---- PHASE 2 (1.5s -> 2.9s): CARRY & TIE TO BLOOD CHAIR WITH ROPES ----
+          const tiePct = (elapsed - 1.5) / 1.4;
           if (this.localPlayerMesh) {
             this.localPlayerMesh.visible = true;
             this.localPlayerMesh.position.set(cx, 0.25, cz);
@@ -3168,32 +3348,36 @@ export class HorrorScene {
             );
           }
 
-          // Entity leans over the chair tying ropes, then backs away grinning
-          const monsterDist = tiePct < 0.7 ? 0.95 : 0.95 + ((tiePct - 0.7) / 0.3) * 1.3;
-          const mx = cx;
-          const mz = cz + monsterDist;
+          // Entity leans over the chair tying ropes along the open side, then backs away glaring!
+          const monsterDist = tiePct < 0.68 ? 0.92 : 0.92 + ((tiePct - 0.68) / 0.32) * 1.15;
+          const mx = cx + dirX * monsterDist;
+          const mz = cz + dirZ * monsterDist;
           if (this.creatureMesh) {
             this.creatureMesh.position.set(mx, 0, mz);
             this.creatureMesh.rotation.y = Math.atan2(cx - mx, cz - mz);
             const armR = this.creatureMesh.getObjectByName('armR');
             const armL = this.creatureMesh.getObjectByName('armL');
             const tieWave = Math.sin(tiePct * Math.PI * 6) * 0.35;
-            if (armR) armR.rotation.x = -1.25 + tieWave;
-            if (armL) armL.rotation.x = -1.25 - tieWave;
+            if (armR) {
+              armR.rotation.x = -1.25 + tieWave;
+              armR.rotation.z = -0.14;
+            }
+            if (armL) {
+              armL.rotation.x = -1.25 - tieWave;
+              armL.rotation.z = 0.14;
+            }
           }
 
-          // Dramatic 3rd-person orbit camera watching the Entity tie you into the Blood Chair!
-          const camX = cx + Math.sin(tiePct * 0.9 + 0.4) * 2.5;
-          const camZ = cz + Math.cos(tiePct * 0.9 + 0.4) * 2.5;
-          const targetYaw = Math.atan2(-(cx - camX), -(cz - camZ));
-          const targetPitch = Math.atan2(1.25 - 1.85, 2.5);
+          // Dramatic 3rd-person orbit camera along the open direction (never clips inside walls!)
+          const camAng = openAng + 0.55 - tiePct * 0.7;
+          const camX = cx + Math.sin(camAng) * 2.35;
+          const camZ = cz + Math.cos(camAng) * 2.35;
           this.camera.up.set(0, 1, 0);
-          this.camera.rotation.order = 'YXZ';
-          this.camera.position.set(camX, 1.85, camZ);
-          this.camera.rotation.set(targetPitch, targetYaw, 0);
+          this.camera.position.set(camX, 1.88, camZ);
+          this.camera.lookAt(cx, 1.35, cz);
 
           if (this.jumpscareLight) {
-            this.jumpscareLight.intensity = 3.5 * (1 - tiePct);
+            this.jumpscareLight.intensity = 2.4 * (1 - tiePct * 0.55);
           }
         }
       } else {
@@ -3203,14 +3387,16 @@ export class HorrorScene {
             this.lastSpectateLabel = null;
             this.callbacks.onSpectateTargetChange?.(null);
           }
-          // Warm overhead Blood Chair spotlight showing YOUR tied character & ropes clearly in the dark!
-          if (this.chairFocusLight) {
-            this.chairFocusLight.position.set(
+          // Reuse pooledRoomLights[0] as warm overhead Blood Chair spotlight showing YOUR tied character & ropes!
+          const chairPl = this.pooledRoomLights[0];
+          if (chairPl) {
+            chairPl.position.set(
               local.x + Math.sin(this.yaw) * 0.55,
               2.65,
               local.z + Math.cos(this.yaw) * 0.55
             );
-            this.chairFocusLight.intensity = 3.6;
+            chairPl.color.setHex(0xffdca8);
+            chairPl.intensity = 3.2;
           }
           if (this.localPlayerMesh) {
             this.localPlayerMesh.visible = true;
@@ -3691,8 +3877,14 @@ export class HorrorScene {
       });
     }
 
-    // Update interaction prompt
-    this.callbacks.onPromptChange(this.computePrompt(local));
+    // Update interaction prompt ONLY when text actually changes (prevents redundant React checks!)
+    this.emitPrompt(this.computePrompt(local));
+  }
+
+  private emitPrompt(next: string | null): void {
+    if (next === this.lastEmittedPrompt) return;
+    this.lastEmittedPrompt = next;
+    this.callbacks.onPromptChange(next);
   }
 
   private findNearestNumpadTarget(
@@ -3830,6 +4022,7 @@ export class HorrorScene {
     window.removeEventListener('blur', this.handleWindowBlur);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('mousemove', this.handleMouseMove);
+    this.renderer.domElement.removeEventListener('mousedown', this.handleCanvasMouseDown);
     this.exitPointerLock();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

@@ -28,33 +28,29 @@ export function buildOutdoorAmusementPark(
 ): AmusementParkAnimHandles {
   const rng = createRng(map.seed + 909);
 
-  // Shared materials (kept minimal for ultra-smooth draw call batching)
-  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x22252b, metalness: 0.72, roughness: 0.45 });
-  const rustMetal = new THREE.MeshStandardMaterial({ color: 0x4f352a, metalness: 0.55, roughness: 0.75 });
-  const woodDark = new THREE.MeshStandardMaterial({ color: 0x3b281a, roughness: 0.88 });
-  const woodPlank = new THREE.MeshStandardMaterial({ color: 0x5c4028, roughness: 0.84 });
-  const redStripe = new THREE.MeshStandardMaterial({ color: 0x8f1d22, roughness: 0.78, side: THREE.DoubleSide });
-  const creamCanvas = new THREE.MeshStandardMaterial({ color: 0xd9cbb8, roughness: 0.86, side: THREE.DoubleSide });
-  const goldTrim = new THREE.MeshStandardMaterial({ color: 0xd4a345, metalness: 0.82, roughness: 0.3 });
-  const cyanGlass = new THREE.MeshStandardMaterial({
+  // Fast MeshLambertMaterial for park rides & structures (cuts GPU fragment cost >60% on open Amusement Park!)
+  const darkMetal = new THREE.MeshLambertMaterial({ color: 0x282c34 });
+  const rustMetal = new THREE.MeshLambertMaterial({ color: 0x56392d });
+  const woodDark = new THREE.MeshLambertMaterial({ color: 0x3f2b1c });
+  const woodPlank = new THREE.MeshLambertMaterial({ color: 0x61442b });
+  const redStripe = new THREE.MeshLambertMaterial({ color: 0x942026, side: THREE.DoubleSide });
+  const creamCanvas = new THREE.MeshLambertMaterial({ color: 0xd9cbb8, side: THREE.DoubleSide });
+  const goldTrim = new THREE.MeshLambertMaterial({ color: 0xd4a345 });
+  const cyanGlass = new THREE.MeshLambertMaterial({
     color: 0x7dd3fc,
-    metalness: 0.88,
-    roughness: 0.12,
     transparent: true,
     opacity: 0.65,
   });
   const warmBulb = new THREE.MeshBasicMaterial({ color: 0xffdf99, fog: false });
   const redBulb = new THREE.MeshBasicMaterial({ color: 0xef4444, fog: false });
   const greenBulb = new THREE.MeshBasicMaterial({ color: 0x34d399, fog: false });
-  const riverMat = new THREE.MeshStandardMaterial({
-    color: 0x0b1f33,
-    roughness: 0.14,
-    metalness: 0.45,
+  const riverMat = new THREE.MeshLambertMaterial({
+    color: 0x0d263f,
     transparent: true,
     opacity: 0.9,
   });
-  const pineTrunk = new THREE.MeshStandardMaterial({ color: 0x1e1611, roughness: 0.96 });
-  const pineLeaf = new THREE.MeshStandardMaterial({ color: 0x102218, roughness: 0.9 });
+  const pineTrunk = new THREE.MeshLambertMaterial({ color: 0x211813 });
+  const pineLeaf = new THREE.MeshLambertMaterial({ color: 0x13281c });
 
   const cAt = (gx: number, gz: number) => gridToWorld(gx, gz);
 

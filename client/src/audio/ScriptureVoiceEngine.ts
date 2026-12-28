@@ -377,16 +377,24 @@ export class ScriptureVoiceEngine {
     src.connect(this.analyser);
 
     const data = new Uint8Array(this.analyser.frequencyBinCount);
-    const tick = () => {
+    let lastEmit = 0;
+    let lastAvg = -1;
+    const tick = (now: number) => {
       if (!this.analyser) return;
-      this.analyser.getByteFrequencyData(data);
-      let sum = 0;
-      for (let i = 0; i < data.length; i++) sum += data[i];
-      const avg = sum / data.length / 128;
-      this.callbacks.onMicLevel(Math.min(1, avg));
+      if (now - lastEmit >= 140) {
+        lastEmit = now;
+        this.analyser.getByteFrequencyData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) sum += data[i];
+        const avg = Math.min(1, sum / data.length / 128);
+        if (Math.abs(avg - lastAvg) > 0.05) {
+          lastAvg = avg;
+          this.callbacks.onMicLevel(avg);
+        }
+      }
       this.rafId = requestAnimationFrame(tick);
     };
-    tick();
+    this.rafId = requestAnimationFrame(tick);
   }
 
   public stop(): void {

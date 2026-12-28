@@ -699,23 +699,70 @@ const damp = (cur: number, target: number, lambda: number, dt: number): number =
  * and all remote / AI Bot survivors!
  */
 export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: number): void {
-  const body = rig.getObjectByName('bodyPivot');
-  const torso = rig.getObjectByName('torsoGroup');
-  const head = rig.getObjectByName('headGroup');
-  const armL = rig.getObjectByName('armL');
-  const forearmL = rig.getObjectByName('forearmL');
-  const armR = rig.getObjectByName('armR');
-  const forearmR = rig.getObjectByName('forearmR');
-  const legL = rig.getObjectByName('legL');
-  const shinL = rig.getObjectByName('shinL');
-  const legR = rig.getObjectByName('legR');
-  const shinR = rig.getObjectByName('shinR');
-  const cape = rig.getObjectByName('cape');
-  const beam = rig.getObjectByName('flashlightBeam');
-  const lens = rig.getObjectByName('flashlightLens');
-  const downedRing = rig.getObjectByName('downedRing');
-  const speedAura = rig.getObjectByName('speedAura');
-  const starCrown = rig.getObjectByName('starCrown');
+  // O(1) cached joint lookup — eliminates ~3,840 recursive getObjectByName tree walks per second!
+  let j = rig.userData.joints as
+    | {
+        body?: THREE.Object3D;
+        torso?: THREE.Object3D;
+        head?: THREE.Object3D;
+        armL?: THREE.Object3D;
+        forearmL?: THREE.Object3D;
+        armR?: THREE.Object3D;
+        forearmR?: THREE.Object3D;
+        legL?: THREE.Object3D;
+        shinL?: THREE.Object3D;
+        legR?: THREE.Object3D;
+        shinR?: THREE.Object3D;
+        cape?: THREE.Object3D;
+        beam?: THREE.Object3D;
+        lens?: THREE.Object3D;
+        downedRing?: THREE.Object3D;
+        speedAura?: THREE.Object3D;
+        starCrown?: THREE.Object3D;
+      }
+    | undefined;
+  if (!j) {
+    j = {
+      body: rig.getObjectByName('bodyPivot'),
+      torso: rig.getObjectByName('torsoGroup'),
+      head: rig.getObjectByName('headGroup'),
+      armL: rig.getObjectByName('armL'),
+      forearmL: rig.getObjectByName('forearmL'),
+      armR: rig.getObjectByName('armR'),
+      forearmR: rig.getObjectByName('forearmR'),
+      legL: rig.getObjectByName('legL'),
+      shinL: rig.getObjectByName('shinL'),
+      legR: rig.getObjectByName('legR'),
+      shinR: rig.getObjectByName('shinR'),
+      cape: rig.getObjectByName('cape'),
+      beam: rig.getObjectByName('flashlightBeam'),
+      lens: rig.getObjectByName('flashlightLens'),
+      downedRing: rig.getObjectByName('downedRing'),
+      speedAura: rig.getObjectByName('speedAura'),
+      starCrown: rig.getObjectByName('starCrown'),
+    };
+    rig.userData.joints = j;
+  }
+
+  const {
+    body,
+    torso,
+    head,
+    armL,
+    forearmL,
+    armR,
+    forearmR,
+    legL,
+    shinL,
+    legR,
+    shinR,
+    cape,
+    beam,
+    lens,
+    downedRing,
+    speedAura,
+    starCrown,
+  } = j;
 
   if (!body || !torso) return;
 

@@ -201,21 +201,29 @@ export class VoiceChatManager {
       this.localAnalyser = analyser;
 
       const data = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
+      let lastEmit = 0;
+      let lastLevel = -1;
+      const tick = (now: number) => {
         if (!this.enabled || !this.localAnalyser) return;
-        this.localAnalyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          const v = (data[i] - 128) / 128;
-          sum += v * v;
-        }
-        const rms = Math.sqrt(sum / data.length);
-        const level = Math.min(1, rms * 5.2);
-        this.onLocalLevel?.(level);
-        const speakingNow = level > 0.08;
-        if (speakingNow !== this.localSpeaking) {
-          this.localSpeaking = speakingNow;
-          this.emitActivePeers();
+        if (now - lastEmit >= 120) {
+          lastEmit = now;
+          this.localAnalyser.getByteTimeDomainData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) {
+            const v = (data[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / data.length);
+          const level = Math.min(1, rms * 5.2);
+          if (Math.abs(level - lastLevel) > 0.04) {
+            lastLevel = level;
+            this.onLocalLevel?.(level);
+          }
+          const speakingNow = level > 0.08;
+          if (speakingNow !== this.localSpeaking) {
+            this.localSpeaking = speakingNow;
+            this.emitActivePeers();
+          }
         }
         this.levelRafId = requestAnimationFrame(tick);
       };

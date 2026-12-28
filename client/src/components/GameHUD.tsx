@@ -300,8 +300,8 @@ const CircularRadar: React.FC<{
 
   return (
     <div
-      className={`relative rounded-full overflow-hidden border border-white/25 shadow-[0_0_20px_rgba(0,0,0,0.65)] ${
-        compact ? 'w-[62px] h-[62px] bg-black/70' : 'w-24 h-24 sm:w-28 sm:h-28 backdrop-blur-md'
+      className={`relative rounded-full overflow-hidden border border-white/25 shadow-[0_0_20px_rgba(0,0,0,0.65)] bg-black/75 ${
+        compact ? 'w-[62px] h-[62px]' : 'w-24 h-24 sm:w-28 sm:h-28'
       }`}
     >
       <canvas ref={canvasRef} width={116} height={116} className="w-full h-full" />
@@ -418,8 +418,81 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [mobileRunActive, setMobileRunActive] = useState(false);
   const [mobileCrouchActive, setMobileCrouchActive] = useState(false);
   const [mobilePauseOpen, setMobilePauseOpen] = useState(false);
+  const [desktopPauseOpen, setDesktopPauseOpen] = useState(false);
+  const wasPointerLockedRef = useRef(false);
+  const [smoothActionProg, setSmoothActionProg] = useState(0);
+  const smoothActionRef = useRef({ label: null as string | null, value: 0, target: 0 });
   const [holdingInteractUi, setHoldingInteractUi] = useState(false);
   const holdingInteractRef = useRef(false);
+
+  // PC Pause Handling: NEVER auto-pause after countdown! Only pause when ESC is pressed or pointer lock is exited after playing.
+  useEffect(() => {
+    if (isMobile) return;
+    if (isPointerLocked) {
+      wasPointerLockedRef.current = true;
+      setDesktopPauseOpen(false);
+    } else if (wasPointerLockedRef.current && countdownNum <= 0 && (local?.status === 'alive' || local?.status === 'downed')) {
+      wasPointerLockedRef.current = false;
+      setDesktopPauseOpen(true);
+    }
+  }, [isMobile, isPointerLocked, countdownNum, local?.status]);
+
+  useEffect(() => {
+    if (isMobile) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.code === 'Escape' && !e.repeat && countdownNum <= 0) {
+        if (!document.pointerLockElement) {
+          setDesktopPauseOpen((prev) => !prev);
+        }
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [isMobile, countdownNum]);
+
+  // Smooth 60 FPS decimal interpolation for Decoding / Rescuing / Reviving / Gate / Chest progress bar!
+  const activeActionLabel = local?.status === 'alive' ? local.actionLabel : null;
+  const activeActionTarget = local?.status === 'alive' ? local.actionProgress : 0;
+  useEffect(() => {
+    if (!activeActionLabel) {
+      smoothActionRef.current = { label: null, value: 0, target: 0 };
+      setSmoothActionProg(0);
+      return;
+    }
+    if (smoothActionRef.current.label !== activeActionLabel) {
+      smoothActionRef.current = { label: activeActionLabel, value: activeActionTarget, target: activeActionTarget };
+      setSmoothActionProg(activeActionTarget);
+    } else {
+      smoothActionRef.current.target = activeActionTarget;
+    }
+  }, [activeActionLabel, activeActionTarget]);
+
+  useEffect(() => {
+    if (!activeActionLabel) return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const st = smoothActionRef.current;
+      // Gently anticipate & glide toward latest server decimal target so progress ALWAYS feels fluid!
+      const diff = st.target - st.value;
+      if (Math.abs(diff) > 12) {
+        st.value = st.target;
+      } else if (diff > 0.01) {
+        st.value = Math.min(100, st.value + diff * Math.min(1, dt * 11));
+      } else if (diff < -0.5) {
+        st.value = Math.max(0, st.value + diff * Math.min(1, dt * 14));
+      } else if (st.target < 99.8) {
+        // Tiny continuous creep (capped at +0.6% ahead of last snapshot) so bar never appears frozen between ticks
+        st.value = Math.min(Math.min(100, st.target + 0.6), st.value + dt * 1.4);
+      }
+      setSmoothActionProg(st.value);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [activeActionLabel]);
   const [eyeFreeLookActive, setEyeFreeLookActive] = useState(false);
   const eyeTouchId = useRef<number | null>(null);
   const eyeLastPos = useRef({ x: 0, y: 0 });
@@ -813,7 +886,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <Pause className="w-2 h-2" /> Menu
               </button>
             ) : (
-              <span className="hidden sm:inline">[ESC] Menu</span>
+              <button
+                type="button"
+                onClick={() => setDesktopPauseOpen(true)}
+                className="pointer-events-auto hidden sm:inline hover:text-white cursor-pointer"
+              >
+                [ESC] Menu
+              </button>
             )}
             <span className={`font-bold tracking-wider truncate max-w-[78px] sm:max-w-none ${meta.accent}`}>
               {meta.title}
@@ -850,15 +929,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           />
         </div>
 
-        {/* TOP-CENTER: Clean Objective & Compact Status Pills */}
+        {/* TOP-CENTER: Clean Objective, Status Pills & Notification Banner directly below Shrine Info */}
         <div
-          className={`flex flex-col items-center text-center min-w-0 ${
+          className={`flex flex-col items-center text-center flex-1 min-w-0 max-w-[56%] sm:max-w-[46%] ${
             isMobile ? 'pt-0 gap-0.5' : 'pt-1 gap-1.5 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]'
           }`}
         >
           <div
-            className={`flex items-center gap-1 rounded-full bg-black/70 border border-white/15 font-semibold text-zinc-100 whitespace-nowrap ${
-              isMobile ? 'px-2 py-0.5 text-[8.5px]' : 'px-3.5 py-1 text-xs sm:text-sm gap-2.5 backdrop-blur-sm'
+            className={`flex items-center gap-1 rounded-full bg-black/80 border border-white/15 font-semibold text-zinc-100 whitespace-nowrap ${
+              isMobile ? 'px-2 py-0.5 text-[8.5px]' : 'px-3.5 py-1 text-xs sm:text-sm gap-2.5'
             }`}
           >
             <span
@@ -928,6 +1007,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </span>
             )}
           </div>
+
+          {/* Event Notification Info (Power Outage, Shrine Cleansed, Bonk, etc.) centered directly below Shrine Info */}
+          {bannerMessage && (
+            <div
+              key={bannerMessage}
+              className={`animate-banner-in mt-0.5 bg-[#12090a]/92 border-l-2 border-r-2 border-red-600 text-zinc-100 font-semibold tracking-[0.1em] uppercase shadow-2xl text-center max-w-full truncate ${
+                isMobile ? 'px-2.5 py-0.5 text-[8.5px]' : 'px-4 py-1 text-xs sm:text-sm'
+              }`}
+            >
+              {bannerMessage}
+            </div>
+          )}
         </div>
 
         {/* TOP-RIGHT: 4-Survivor Squad Portraits + (Mobile) Vitals Strip directly underneath! */}
@@ -949,7 +1040,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 >
                   <div
                     className={`relative rounded-full flex items-center justify-center border-2 ${
-                      isMobile ? 'w-6 h-6 bg-zinc-900/85' : 'w-9 h-9 sm:w-11 sm:h-11 backdrop-blur-sm'
+                      isMobile ? 'w-6 h-6 bg-zinc-900/85' : 'w-9 h-9 sm:w-11 sm:h-11 bg-zinc-900/85'
                     } ${
                       p.status === 'eliminated'
                         ? 'bg-red-950/80 border-red-700 text-red-500'
@@ -1078,35 +1169,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       </div>
 
-      {/* Event Alert Banner */}
-      {bannerMessage && (
-        <div
-          key={bannerMessage}
-          className={`animate-banner-in absolute left-1/2 -translate-x-1/2 z-20 bg-[#12090a]/90 border-l-2 border-r-2 border-red-600 text-zinc-100 font-semibold tracking-[0.12em] uppercase shadow-2xl text-center max-w-[78%] truncate ${
-            isMobile ? 'top-12 px-3 py-1 text-[10px]' : 'top-20 px-4 py-1.5 text-xs sm:text-sm'
-          }`}
-        >
-          {bannerMessage}
-        </div>
-      )}
-
-      {/* Action Progress Bar */}
+      {/* Action Progress Bar (Smooth 60 FPS Decimal Progress + Animated Shimmer Fill!) */}
       {local?.status === 'alive' && local.actionLabel && (
         <div
-          className={`absolute left-1/2 -translate-x-1/2 z-20 rounded-lg bg-black/75 border border-white/25 backdrop-blur-md shadow-2xl ${
+          className={`absolute left-1/2 -translate-x-1/2 z-20 rounded-lg bg-black/85 border border-amber-400/40 shadow-2xl ${
             isMobile ? 'bottom-[4.5rem] w-48 px-3 py-1.5' : 'bottom-32 w-64 sm:w-80 px-4 py-2'
           }`}
         >
           <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-zinc-100 mb-1">
             <span className="truncate">{local.actionLabel}</span>
-            <span className="font-mono-hud text-amber-300 ml-2">
-              {Math.min(100, Math.round(local.actionProgress))}%
+            <span className="font-mono-hud text-amber-300 ml-2 tabular-nums">
+              {Math.min(100, Math.max(0, smoothActionProg)).toFixed(1)}%
             </span>
           </div>
-          <div className="w-full h-1.5 sm:h-2 rounded-full bg-zinc-900 overflow-hidden border border-white/15">
+          <div className="w-full h-2 sm:h-2.5 rounded-full bg-zinc-900 overflow-hidden border border-white/15">
             <div
-              className="h-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 transition-all duration-150"
-              style={{ width: `${Math.min(100, Math.round(local.actionProgress))}%` }}
+              className="h-full progress-shimmer-bar rounded-full"
+              style={{ width: `${Math.min(100, Math.max(0.5, smoothActionProg)).toFixed(2)}%` }}
             />
           </div>
         </div>
@@ -1118,7 +1197,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           className={`absolute left-1/2 -translate-x-1/2 z-20 bg-[#0b0a0c]/92 border border-zinc-700/75 border-t-2 border-t-amber-500/90 shadow-xl ${
             isMobile
               ? 'bottom-2 w-[46%] max-w-[290px] px-2 py-1.5'
-              : 'bottom-24 w-[92%] max-w-2xl px-5 py-3.5 backdrop-blur-md'
+              : 'bottom-24 w-[92%] max-w-2xl px-5 py-3.5'
           }`}
         >
           <div className="flex items-center justify-between mb-0.5 pb-0.5 border-b border-zinc-800 gap-1.5">
@@ -1256,25 +1335,76 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </button>
       )}
 
-      {/* ACTION GUIDE: Hand-in-Circle + One-Line Action Info (Right-Center on Mobile, Center on Desktop!) */}
-      {local?.status === 'alive' && prompt && !skillCheck && (
+      {/* MOBILE RIGHT-MIDDLE ROW: Eye Button (Left, with space) + Action Info (Exact middle between Heart/QUIET/Water & Flashlight!) */}
+      {isMobile && local?.status === 'alive' && (
+        <div
+          style={{ right: 'max(0.65rem, env(safe-area-inset-right))' }}
+          className="fixed top-[36%] -translate-y-1/2 z-20 flex items-center justify-end gap-3.5 pointer-events-none"
+        >
+          {/* Free-Look EYE Button on the LEFT side of Action Info with clean gap-3.5 spacing! */}
+          <button
+            type="button"
+            onTouchStart={handleEyeTouchStart}
+            onTouchMove={handleEyeTouchMove}
+            onTouchEnd={handleEyeTouchEnd}
+            onTouchCancel={handleEyeTouchEnd}
+            className={`pointer-events-auto shrink-0 w-10 h-10 rounded-full border-2 flex items-center justify-center transition select-none shadow-lg ${
+              eyeFreeLookActive
+                ? 'bg-sky-900/90 border-sky-300 text-sky-100 scale-110'
+                : 'bg-[#0c0c0f]/82 border-zinc-400/80 text-zinc-100'
+            }`}
+            aria-label="Hold and drag to look around"
+          >
+            <Eye className="w-4 h-4" />
+          </button>
+
+          {/* Action Guide Pill in the exact middle between Heart/QUIET/Water (above) and Flashlight (below) */}
+          {prompt && !skillCheck && (
+            <button
+              type="button"
+              onTouchStart={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                startHoldInteract();
+              }}
+              onTouchEnd={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                stopHoldInteract();
+              }}
+              onTouchCancel={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                stopHoldInteract();
+              }}
+              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border transition select-none cursor-pointer shadow-lg pl-0.5 pr-2.5 py-0.5 max-w-[44vw] ${
+                holdingInteractUi
+                  ? 'bg-amber-950/88 border-amber-300 scale-95'
+                  : 'bg-black/78 border-amber-400/75'
+              }`}
+              aria-label={formatOneLineAction(prompt)}
+            >
+              <span
+                className={`shrink-0 w-6 h-6 rounded-full border-2 flex items-center justify-center ${
+                  holdingInteractUi
+                    ? 'bg-amber-400/30 border-amber-200'
+                    : 'bg-amber-500/15 border-amber-400 animate-pulse'
+                }`}
+              >
+                <Hand className="w-3 h-3 text-amber-300" />
+              </span>
+              <span className="font-semibold uppercase tracking-wider text-zinc-100 whitespace-nowrap truncate text-[8.5px]">
+                {formatOneLineAction(prompt)}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* DESKTOP ACTION GUIDE: Center-lower Hand-in-Circle + One-Line Action Info */}
+      {!isMobile && local?.status === 'alive' && prompt && !skillCheck && (
         <button
           type="button"
-          onTouchStart={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            startHoldInteract();
-          }}
-          onTouchEnd={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            stopHoldInteract();
-          }}
-          onTouchCancel={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            stopHoldInteract();
-          }}
           onMouseDown={(e) => {
             e.stopPropagation();
             startHoldInteract();
@@ -1284,16 +1414,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             stopHoldInteract();
           }}
           onMouseLeave={() => stopHoldInteract()}
-          style={
-            isMobile
-              ? { right: 'max(0.5rem, env(safe-area-inset-right))' }
-              : undefined
-          }
-          className={`pointer-events-auto z-20 inline-flex items-center gap-1.5 rounded-full border transition select-none cursor-pointer shadow-lg ${
-            isMobile
-              ? 'fixed top-[46%] -translate-y-1/2 pl-0.5 pr-2.5 py-0.5 max-w-[54vw]'
-              : 'absolute top-[55%] left-1/2 -translate-x-1/2 -translate-y-1/2 pl-1.5 pr-4 py-1.5 gap-2 max-w-[84vw]'
-          } ${
+          className={`pointer-events-auto z-20 inline-flex items-center rounded-full border transition select-none cursor-pointer shadow-lg absolute top-[55%] left-1/2 -translate-x-1/2 -translate-y-1/2 pl-1.5 pr-4 py-1.5 gap-2 max-w-[84vw] ${
             holdingInteractUi
               ? 'bg-amber-950/88 border-amber-300 scale-95'
               : 'bg-black/78 border-amber-400/75'
@@ -1301,21 +1422,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           aria-label={formatOneLineAction(prompt)}
         >
           <span
-            className={`shrink-0 rounded-full border-2 flex items-center justify-center ${
-              isMobile ? 'w-6 h-6' : 'w-8 h-8'
-            } ${
+            className={`shrink-0 w-8 h-8 rounded-full border-2 flex items-center justify-center ${
               holdingInteractUi
                 ? 'bg-amber-400/30 border-amber-200'
                 : 'bg-amber-500/15 border-amber-400 animate-pulse'
             }`}
           >
-            <Hand className={isMobile ? 'w-3 h-3 text-amber-300' : 'w-4 h-4 text-amber-300'} />
+            <Hand className="w-4 h-4 text-amber-300" />
           </span>
-          <span
-            className={`font-semibold uppercase tracking-wider text-zinc-100 whitespace-nowrap truncate ${
-              isMobile ? 'text-[8.5px]' : 'text-xs'
-            }`}
-          >
+          <span className="font-semibold uppercase tracking-wider text-zinc-100 whitespace-nowrap truncate text-xs">
             {formatOneLineAction(prompt)}
           </span>
         </button>
@@ -1574,9 +1689,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* In-Game ESC Pause Menu (Desktop when unlocked & after 5s countdown OR Mobile when Pause tapped) */}
-      {((!isMobile && !isPointerLocked && canMove && countdownNum <= 0) || (isMobile && mobilePauseOpen)) && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-sm pointer-events-auto p-3 sm:p-4">
+      {/* Subtle PC Click-to-Look Hint (shown ONLY if mouse isn't locked yet after countdown — NEVER blocks play!) */}
+      {!isMobile && !isPointerLocked && !desktopPauseOpen && canMove && countdownNum <= 0 && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3.5 py-1 rounded-full bg-black/75 border border-white/15 text-[10px] font-mono-hud uppercase tracking-wider text-zinc-300">
+          Click screen to lock mouse &bull; [ESC] Pause
+        </div>
+      )}
+
+      {/* In-Game ESC Pause Menu (Desktop ONLY when user presses ESC / unlocks after playing; Mobile when Menu tapped) */}
+      {((!isMobile && desktopPauseOpen && canMove && countdownNum <= 0) || (isMobile && mobilePauseOpen)) && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/75 pointer-events-auto p-3 sm:p-4">
           <div className="w-full max-w-sm max-h-[92dvh] overflow-y-auto rounded-2xl bg-zinc-950/95 border border-zinc-700/80 shadow-[0_0_60px_rgba(0,0,0,0.95)] p-4 sm:p-6 text-center">
             <h3 className="font-horror text-xl sm:text-2xl font-black tracking-[0.2em] text-zinc-100 mb-0.5 sm:mb-1">
               PAUSED
@@ -1590,6 +1712,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 type="button"
                 onClick={() => {
                   setMobilePauseOpen(false);
+                  setDesktopPauseOpen(false);
                   if (!isMobile) onRequestLock();
                 }}
                 className="w-full flex items-center justify-center gap-2 py-2.5 sm:py-3 rounded-xl bg-red-900 hover:bg-red-800 border border-red-500 text-white text-xs font-bold uppercase tracking-widest cursor-pointer transition shadow-lg"
@@ -1622,6 +1745,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 type="button"
                 onClick={() => {
                   setMobilePauseOpen(false);
+                  setDesktopPauseOpen(false);
                   onQuitGame();
                 }}
                 className="w-full flex items-center justify-center gap-2 py-2.5 sm:py-3 rounded-xl bg-zinc-950 hover:bg-red-950/80 border border-red-800/70 text-red-300 text-xs font-bold uppercase tracking-widest cursor-pointer transition"
@@ -1836,23 +1960,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               >
                 <Flashlight className="w-3 h-3" />
                 <span>{vitals.battery}%</span>
-              </button>
-
-              {/* 6. MOBA Free-Look EYE Button (Press & drag to look 360° around WITHOUT turning character!) */}
-              <button
-                type="button"
-                onTouchStart={handleEyeTouchStart}
-                onTouchMove={handleEyeTouchMove}
-                onTouchEnd={handleEyeTouchEnd}
-                onTouchCancel={handleEyeTouchEnd}
-                className={`pointer-events-auto absolute right-[62px] bottom-[114px] w-10 h-10 rounded-full border-2 flex items-center justify-center transition select-none ${
-                  eyeFreeLookActive
-                    ? 'bg-sky-900/90 border-sky-300 text-sky-100 scale-110'
-                    : 'bg-[#0c0c0f]/80 border-zinc-400/80 text-zinc-100'
-                }`}
-                aria-label="Hold and drag to look around"
-              >
-                <Eye className="w-4 h-4" />
               </button>
             </div>
           )}

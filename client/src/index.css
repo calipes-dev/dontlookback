@@ -140,11 +140,11 @@
 
 @keyframes bannerSlideIn {
   0% {
-    transform: translate(-50%, -14px);
+    transform: translateY(-10px);
     opacity: 0;
   }
   100% {
-    transform: translate(-50%, 0);
+    transform: translateY(0);
     opacity: 1;
   }
 }
@@ -164,6 +164,21 @@
 
 .animate-adrenaline {
   animation: adrenalinePulse 0.48s ease-in-out infinite;
+}
+
+@keyframes progressShimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.progress-shimmer-bar {
+  background: linear-gradient(90deg, #d97706 0%, #fbbf24 30%, #fde68a 50%, #34d399 75%, #d97706 100%);
+  background-size: 200% 100%;
+  animation: progressShimmer 1.35s linear infinite;
 }
 
 /* Custom range slider for horror settings */
