@@ -351,8 +351,6 @@ export const App: React.FC = () => {
               } else {
                 soundEngine.setMusicMode('gameplay');
                 voiceChatRef.current?.unlockAudio();
-                // Always run Bible verse speech listening in-game (works independently of Team Mic ON/OFF!)
-                voiceRef.current?.start();
                 setLoadingState(null);
               }
             })();
@@ -370,15 +368,15 @@ export const App: React.FC = () => {
             if (prevPhaseRef.current === 'loading') {
               soundEngine.setMusicMode('gameplay');
               voiceChatRef.current?.unlockAudio();
-              voiceRef.current?.start();
               setLoadingState(null);
             }
             sceneRef.current?.syncState(nextRoom, myId);
           }
 
-          // Activate a Bible verse when cleansing a Cursed Shrine OR when Entity is close
+          // Activate Bible verse speech recognition ONLY while a verse is actually on screen (near Shrine or Entity)!
+          // Prevents SpeechRecognition from hijacking Mobile/Desktop mic away from Team Voice Chat when no verse is active!
           const me = nextRoom.players.find((p) => p.id === myId);
-          if (me && me.status === 'alive') {
+          if (me && me.status === 'alive' && nextRoom.phase === 'playing' && !loadingMapRef.current) {
             const distCreature = Math.hypot(nextRoom.creature.x - me.x, nextRoom.creature.z - me.z);
             const nearShrine = nextRoom.shrines.some(
               (s) => !s.completed && Math.hypot(s.x - me.x, s.z - me.z) < 3.4
@@ -394,16 +392,23 @@ export const App: React.FC = () => {
                 activeVerseRef.current = chosen;
                 setActiveVerse(chosen);
                 voiceRef.current?.setVerse(chosen);
+                if (!voiceRef.current?.isActive() && !voiceRef.current?.isDenied()) {
+                  voiceRef.current?.start();
+                }
               }
             } else if (activeVerseRef.current) {
               activeVerseRef.current = null;
               setActiveVerse(null);
               voiceRef.current?.setVerse(null);
+              voiceRef.current?.stop();
+              void voiceChatRef.current?.ensureMicTrackAlive();
             }
           } else if (activeVerseRef.current) {
             activeVerseRef.current = null;
             setActiveVerse(null);
             voiceRef.current?.setVerse(null);
+            voiceRef.current?.stop();
+            void voiceChatRef.current?.ensureMicTrackAlive();
           }
         } else if (nextRoom.phase === 'lobby') {
           clearGameOverTimer();
@@ -568,6 +573,9 @@ export const App: React.FC = () => {
           case 'flashlight_blind':
             soundEngine.playFlashlightBlind();
             break;
+          case 'help_ping':
+            soundEngine.playHelpPing();
+            break;
           default:
             break;
         }
@@ -620,6 +628,7 @@ export const App: React.FC = () => {
           onInteract: () => client.interact(),
           onStopInteract: () => client.stopInteract(),
           onUseSkill: () => client.useSkill(),
+          onCallHelp: () => client.callForHelp(),
           onToggleMic: () => void handleToggleVoiceMic(),
           onFlashlightBlind: () => client.triggerFlashlightBlind(),
           onPromptChange: (p) => setPrompt(p),
@@ -647,8 +656,14 @@ export const App: React.FC = () => {
         sceneRef.current?.triggerHolyBurst();
         activeVerseRef.current = null;
         setActiveVerse(null);
+        voiceRef.current?.stop();
+        void voiceChatRef.current?.ensureMicTrackAlive();
       },
-      onMicLevel: (lvl) => setMicLevel(lvl),
+      onMicLevel: (lvl) => {
+        if (!voiceChatRef.current?.isMicEnabled()) {
+          setMicLevel(lvl);
+        }
+      },
       onStatusChange: (st) => setMicStatus(st),
     });
 
@@ -781,8 +796,13 @@ export const App: React.FC = () => {
     if (vc.isMicEnabled()) {
       vc.disableMic();
       setVoiceMicOn(false);
-      // Keep Bible verse listening alive even when Team Voice Mic is turned OFF!
-      if (latestRoomRef.current?.phase === 'playing' && !voiceRef.current?.isActive() && !voiceRef.current?.isDenied()) {
+      // Keep Bible verse listening alive if a verse is currently active!
+      if (
+        latestRoomRef.current?.phase === 'playing' &&
+        activeVerseRef.current &&
+        !voiceRef.current?.isActive() &&
+        !voiceRef.current?.isDenied()
+      ) {
         voiceRef.current?.start();
       }
       showBanner('Team Mic Muted (you can still hear teammates & recite verses)');
@@ -791,10 +811,18 @@ export const App: React.FC = () => {
     const res = await vc.enableMic();
     if (res.ok) {
       setVoiceMicOn(true);
-      if (latestRoomRef.current?.phase === 'playing' && !voiceRef.current?.isActive()) {
+      if (
+        latestRoomRef.current?.phase === 'playing' &&
+        activeVerseRef.current &&
+        !voiceRef.current?.isActive()
+      ) {
         voiceRef.current?.start();
       }
-      showBanner('Team Voice Mic ON — Teammates can hear you!');
+      showBanner(
+        vc.getKnownPeerCount() > 0
+          ? 'Team Voice Mic ON — Teammates can hear you!'
+          : 'Team Voice Mic ON — Ready when teammates join!'
+      );
     } else {
       setVoiceMicOn(false);
       setMicStatus('denied');
@@ -815,9 +843,10 @@ export const App: React.FC = () => {
 
   const unlockMediaAndVerseSpeech = () => {
     voiceChatRef.current?.unlockAudio();
-    // On mobile browsers, SpeechRecognition requires a user gesture to start — ensure it starts on first tap in-game!
+    // On mobile browsers, SpeechRecognition requires a user gesture to start — ensure it starts when a verse is active!
     if (
       latestRoomRef.current?.phase === 'playing' &&
+      activeVerseRef.current &&
       voiceRef.current &&
       !voiceRef.current.isActive() &&
       !voiceRef.current.isDenied() &&
@@ -956,6 +985,7 @@ export const App: React.FC = () => {
             clientRef.current?.stopInteract();
           }}
           onUseSkill={() => clientRef.current?.useSkill()}
+          onCallHelp={() => clientRef.current?.callForHelp()}
           onToggleFlashlight={() => sceneRef.current?.toggleFlashlight()}
           onCycleSpectator={() => sceneRef.current?.cycleSpectator()}
           onOpenSettings={() => setShowSettings(true)}

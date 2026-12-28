@@ -237,7 +237,7 @@ export default async function handler(req: any, res: any) {
       const humanCount = Math.max(1, Math.min(4, Number(body.humanCount) || 1));
       const stateJson = JSON.stringify(body.state ?? null);
       const newEvents = Array.isArray(body.events) ? body.events.slice(-24) : [];
-      const newSignals = Array.isArray(body.hostSignals) ? body.hostSignals.slice(-24) : [];
+      const newSignals = Array.isArray(body.hostSignals) ? body.hostSignals.slice(-64) : [];
       const newEventsJson = JSON.stringify(newEvents);
       const newSignalsJson = JSON.stringify(newSignals);
 
@@ -278,7 +278,7 @@ export default async function handler(req: any, res: any) {
                   SELECT jsonb_build_object('seq', old.signal_seq + ord, 'signal', val) AS item
                   FROM jsonb_array_elements(${newSignalsJson}::jsonb) WITH ORDINALITY AS t(val, ord)
                 ) combined_sig
-                WHERE (item->>'seq')::int > (old.signal_seq + jsonb_array_length(${newSignalsJson}::jsonb) - 48)
+                WHERE (item->>'seq')::int > (old.signal_seq + jsonb_array_length(${newSignalsJson}::jsonb) - 160)
               ),
               '[]'::jsonb
             ) AS next_signals
@@ -316,7 +316,7 @@ export default async function handler(req: any, res: any) {
       const code = String(body.code || '').trim().toUpperCase();
       const lastEventSeq = Number(body.lastEventSeq) || 0;
       const lastSignalSeq = Number(body.lastSignalSeq) || 0;
-      const incoming = Array.isArray(body.actions) ? body.actions.slice(0, 16) : [];
+      const incoming = Array.isArray(body.actions) ? body.actions.slice(0, 64) : [];
       const skipState = Boolean(body.skipState);
 
       let rows: any[];

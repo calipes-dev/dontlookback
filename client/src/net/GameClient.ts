@@ -77,6 +77,9 @@ export class GameClient {
   private lastEventSeq = 0;
   private lastSignalSeq = 0;
   private syncTimeout: ReturnType<typeof setTimeout> | null = null;
+  private syncInFlight = false;
+  private syncUrgent = false;
+  private syncGen = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
@@ -546,6 +549,9 @@ export class GameClient {
     }
     this.mode = 'none';
     this.roomCode = null;
+    this.syncGen++;
+    this.syncInFlight = false;
+    this.syncUrgent = false;
     this.pendingHostEvents = [];
     this.pendingHostSignals = [];
     this.pendingGuestActions = [];
@@ -591,10 +597,32 @@ export class GameClient {
     return eng;
   }
 
+  private flushSyncSoon(): void {
+    if (this.disposed || this.useSocketMode) return;
+    if (this.mode !== 'host' && this.mode !== 'guest') return;
+    this.syncUrgent = true;
+    if (!this.syncInFlight && this.syncTimeout) {
+      clearTimeout(this.syncTimeout);
+      this.syncTimeout = null;
+      if (this.mode === 'host') {
+        this.startHostSyncLoop();
+      } else {
+        this.startGuestSyncLoop();
+      }
+    }
+  }
+
   private startHostSyncLoop(): void {
-    if (this.syncTimeout) clearTimeout(this.syncTimeout);
+    if (this.syncTimeout) {
+      clearTimeout(this.syncTimeout);
+      this.syncTimeout = null;
+    }
+    const gen = ++this.syncGen;
     const loop = async () => {
-      if (this.disposed || this.mode !== 'host' || !this.engine || !this.roomCode) return;
+      if (this.disposed || gen !== this.syncGen || this.mode !== 'host' || !this.engine || !this.roomCode) return;
+      if (this.syncInFlight) return;
+      this.syncInFlight = true;
+      this.syncUrgent = false;
 
       const eventsToSend = this.pendingHostEvents.splice(0, this.pendingHostEvents.length);
       const signalsToSend = this.pendingHostSignals.splice(0, this.pendingHostSignals.length);
@@ -615,7 +643,7 @@ export class GameClient {
             hostSignals: signalsToSend,
           }),
         });
-        if (res.ok) {
+        if (res.ok && gen === this.syncGen) {
           const data = await res.json();
           if (data.ok && this.engine) {
             const actions = Array.isArray(data.guestActions) ? data.guestActions : [];
@@ -626,12 +654,18 @@ export class GameClient {
         }
       } catch {
         // Retry next tick
+      } finally {
+        if (gen === this.syncGen) this.syncInFlight = false;
       }
 
-      if (this.disposed || this.mode !== 'host') return;
-      // Fast sync while negotiating WebRTC or waiting in lobby; relaxed keepalive once all peers are on direct UDP P2P!
+      if (this.disposed || gen !== this.syncGen || this.mode !== 'host') return;
+      // Immediately flush if new voice/WebRTC signals arrived while in-flight!
+      const hasPending =
+        this.syncUrgent ||
+        this.pendingHostSignals.length > 0 ||
+        this.pendingHostEvents.length > 0;
       const inGameAllRtc = state.phase === 'playing' && this.allHumanGuestsHaveRtc();
-      const nextDelay = inGameAllRtc ? 3500 : state.phase === 'lobby' ? 220 : 85;
+      const nextDelay = hasPending ? 45 : inGameAllRtc ? 3500 : state.phase === 'lobby' ? 200 : 85;
       this.syncTimeout = setTimeout(() => void loop(), nextDelay);
     };
 
@@ -681,6 +715,9 @@ export class GameClient {
       case 'use_skill':
         this.engine.handleUseSkill(pid);
         break;
+      case 'call_help':
+        this.engine.handleCallForHelp(pid);
+        break;
       case 'repel_creature':
         this.engine.handleRepelCreature(pid);
         break;
@@ -713,6 +750,7 @@ export class GameClient {
             from: pid,
             payload: act.payload,
           });
+          this.flushSyncSoon();
         }
         break;
       }
@@ -722,9 +760,16 @@ export class GameClient {
   }
 
   private startGuestSyncLoop(): void {
-    if (this.syncTimeout) clearTimeout(this.syncTimeout);
+    if (this.syncTimeout) {
+      clearTimeout(this.syncTimeout);
+      this.syncTimeout = null;
+    }
+    const gen = ++this.syncGen;
     const loop = async () => {
-      if (this.disposed || this.mode !== 'guest' || !this.roomCode) return;
+      if (this.disposed || gen !== this.syncGen || this.mode !== 'guest' || !this.roomCode) return;
+      if (this.syncInFlight) return;
+      this.syncInFlight = true;
+      this.syncUrgent = false;
 
       const actions = this.pendingGuestActions.splice(0, this.pendingGuestActions.length);
       if (!this.guestRtcOpen && this.latestGuestInput) {
@@ -751,7 +796,7 @@ export class GameClient {
             skipState: this.guestRtcOpen,
           }),
         });
-        if (res.ok) {
+        if (res.ok && gen === this.syncGen) {
           const data = await res.json();
           if (data.ok) {
             if (!this.guestRtcOpen) {
@@ -791,11 +836,13 @@ export class GameClient {
         }
       } catch {
         // Retry next tick
+      } finally {
+        if (gen === this.syncGen) this.syncInFlight = false;
       }
 
-      if (this.disposed || this.mode !== 'guest') return;
-      // When WebRTC P2P is open, only send a light keepalive every 4s; otherwise fast adaptive 75ms fallback!
-      const nextDelay = this.guestRtcOpen ? 4000 : 75;
+      if (this.disposed || gen !== this.syncGen || this.mode !== 'guest') return;
+      const hasPending = this.syncUrgent || this.pendingGuestActions.length > 0;
+      const nextDelay = hasPending ? 45 : this.guestRtcOpen ? 4000 : 75;
       this.syncTimeout = setTimeout(() => void loop(), nextDelay);
     };
 
@@ -861,9 +908,9 @@ export class GameClient {
       this.roomCode = data.code;
       this.lastEventSeq = data.eventSeq ?? 0;
       this.lastSignalSeq = data.signalSeq ?? 0;
-      if (data.state) this.callbacks.onRoomState(data.state);
       this.initGuestWebRTC();
       this.startGuestSyncLoop();
+      if (data.state) this.callbacks.onRoomState(data.state);
       return { ok: true, code: data.code, state: data.state };
     } catch {
       return { ok: false, error: 'Could not reconnect.' };
@@ -1113,9 +1160,9 @@ export class GameClient {
           exitGates: [],
           traps: [],
         };
-        this.callbacks.onRoomState(initialState);
         this.initGuestWebRTC();
         this.startGuestSyncLoop();
+        this.callbacks.onRoomState(initialState);
         return { ok: true, code: data.code, state: initialState };
       }
     } catch {
@@ -1161,9 +1208,9 @@ export class GameClient {
       this.roomCode = data.code;
       this.lastEventSeq = data.eventSeq ?? 0;
       this.lastSignalSeq = data.signalSeq ?? 0;
-      if (data.state) this.callbacks.onRoomState(data.state);
       this.initGuestWebRTC();
       this.startGuestSyncLoop();
+      if (data.state) this.callbacks.onRoomState(data.state);
       return { ok: true, code: data.code, state: data.state };
     } catch {
       return { ok: false, error: 'Network error joining room.' };
@@ -1278,6 +1325,22 @@ export class GameClient {
     }
   }
 
+  public callForHelp(): void {
+    if (this.useSocketMode && this.socket?.connected) {
+      this.socket.emit('call_help');
+      return;
+    }
+    if (this.engine) {
+      this.engine.handleCallForHelp(this.playerToken);
+    } else if (this.mode === 'guest') {
+      const act = { type: 'call_help', playerToken: this.playerToken };
+      if (!this.sendGuestRtc(act, true)) {
+        this.pendingGuestActions.push(act);
+        this.flushSyncSoon();
+      }
+    }
+  }
+
   public repelCreature(): void {
     if (this.useSocketMode && this.socket?.connected) {
       this.socket.emit('repel_creature');
@@ -1339,6 +1402,7 @@ export class GameClient {
         from: this.playerToken,
         payload,
       });
+      this.flushSyncSoon();
     } else if (this.mode === 'guest') {
       const act = {
         type: 'voice_sig',
@@ -1346,7 +1410,10 @@ export class GameClient {
         to: toPeerId,
         payload,
       };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      if (!this.sendGuestRtc(act, true)) {
+        this.pendingGuestActions.push(act);
+        this.flushSyncSoon();
+      }
     }
   }
 

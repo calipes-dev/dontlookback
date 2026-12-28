@@ -182,24 +182,8 @@ export class ScriptureVoiceEngine {
     const mobile = isMobileSpeechEnv();
 
     // Start speech recognition SYNCHRONOUSLY inside user gesture (critical for iOS Safari & Android Chrome!)
+    // Never open a duplicate getUserMedia stream here so Team Voice Chat keeps clean exclusive hardware mic access!
     this.launchRecognition(Ctor, mobile);
-
-    // Desktop-only optional volume meter (never hold getUserMedia open on mobile!)
-    if (!mobile && navigator.mediaDevices?.getUserMedia && !this.stream) {
-      navigator.mediaDevices
-        .getUserMedia({ audio: true })
-        .then((stream) => {
-          if (!this.active) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-          this.stream = stream;
-          this.setupVolumeMeter(stream);
-        })
-        .catch(() => {
-          // SpeechRecognition can still operate independently even if meter stream fails
-        });
-    }
   }
 
   private launchRecognition(Ctor: new () => SpeechRecognitionLike, mobile: boolean): void {

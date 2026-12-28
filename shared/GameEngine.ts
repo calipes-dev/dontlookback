@@ -125,6 +125,9 @@ export class GameEngine {
   private shrineLastScouted = new Map<string, number>();
   private guardingShrineTimer = 0;
   private guardedShrineId: string | null = null;
+  private bonkChasePauseTimer = 0;
+  private helpPingCooldowns = new Map<string, number>();
+  private lastCalibTarget = new Map<string, { kind: 'shrine' | 'gate'; targetId: string; at: number }>();
 
   constructor(code: string, callbacks: GameEngineCallbacks, isMatchmaking = false) {
     this.code = code;
@@ -536,6 +539,9 @@ export class GameEngine {
     this.lastTargetPos.clear();
     this.guardingShrineTimer = 0;
     this.guardedShrineId = null;
+    this.bonkChasePauseTimer = 0;
+    this.helpPingCooldowns.clear();
+    this.lastCalibTarget.clear();
 
     // In Find a Match: strictly real human players only (NO AI bots!).
     // In Solo / Private Rooms: auto-fill empty slots with AI Bots to reach 4 Survivors.
@@ -751,7 +757,11 @@ export class GameEngine {
   public handleStopInteract(id: string): void {
     this.holdingInteract.delete(id);
     const p = this.players.get(id);
-    if (this.activeChannels.has(id)) {
+    const chan = this.activeChannels.get(id);
+    if (chan) {
+      if (chan.kind === 'shrine' || chan.kind === 'gate') {
+        this.lastCalibTarget.set(id, { kind: chan.kind, targetId: chan.targetId, at: Date.now() });
+      }
       this.activeChannels.delete(id);
       if (p) {
         p.actionLabel = null;
@@ -978,82 +988,93 @@ export class GameEngine {
     this.broadcastState();
   }
 
-  /** Calibration Skill Check result while cleansing a Shrine or unlocking an Exit Gate */
+  /** Calibration Skill Check result (stopping decoding inside the RED zone succeeds silently without alerting Entity!) */
   public handleSkillCheck(id: string, outcome: SkillCheckOutcome): void {
     if (this.phase !== 'playing' || this.startCountdown > 0) return;
     const p = this.players.get(id);
-    const chan = this.activeChannels.get(id);
-    if (!p || p.status !== 'alive' || !chan) return;
+    if (!p || p.status !== 'alive') return;
 
-    if (chan.kind === 'shrine') {
-      const sh = this.shrines.find((s) => s.id === chan.targetId);
+    const now = Date.now();
+    const activeChan = this.activeChannels.get(id);
+    const recent = this.lastCalibTarget.get(id);
+    const target: { kind: 'shrine' | 'gate'; targetId: string } | null =
+      activeChan && (activeChan.kind === 'shrine' || activeChan.kind === 'gate')
+        ? { kind: activeChan.kind, targetId: activeChan.targetId }
+        : recent && now - recent.at <= 1800
+        ? { kind: recent.kind, targetId: recent.targetId }
+        : null;
+    this.lastCalibTarget.delete(id);
+    if (!target) return;
+
+    if (target.kind === 'shrine') {
+      const sh = this.shrines.find((s) => s.id === target.targetId);
       if (!sh || sh.completed) return;
       if (outcome === 'great') {
         p.score += 75;
         this.advanceShrine(sh, 8, p);
         this.emitEvent({
-          id: `evt_sc_${Date.now()}`,
+          id: `evt_sc_${now}`,
           type: 'skill_check_great',
           x: sh.x,
           z: sh.z,
-          message: 'GREAT CHECK! (+8% Shrine)',
+          message: 'GREAT STOP! (+8% Shrine)',
           sound: 'skill_check_great',
           playerId: p.id,
-          timestamp: Date.now(),
+          timestamp: now,
         });
       } else if (outcome === 'good') {
         p.score += 25;
-        this.advanceShrine(sh, 3, p);
+        this.advanceShrine(sh, 4, p);
       } else {
         sh.progress = Math.max(0, sh.progress - 4);
         p.actionProgress = Math.round(sh.progress * 10) / 10;
         this.registerNoise(sh.x, sh.z, 34);
         this.emitEvent({
-          id: `evt_sc_${Date.now()}`,
+          id: `evt_sc_${now}`,
           type: 'skill_check_miss',
           x: sh.x,
           z: sh.z,
           message: 'MISSED CHECK! The Entity heard the Shrine!',
           sound: 'skill_check_miss',
           playerId: p.id,
-          timestamp: Date.now(),
+          timestamp: now,
         });
       }
       this.broadcastState();
-    } else if (chan.kind === 'gate') {
-      const gate = this.exitGates.find((g) => g.id === chan.targetId);
+    } else if (target.kind === 'gate') {
+      const gate = this.exitGates.find((g) => g.id === target.targetId);
       if (!gate || gate.isOpen) return;
       if (outcome === 'great') {
         p.score += 75;
         gate.unlockProgress = Math.min(100, gate.unlockProgress + 8);
         p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
         this.emitEvent({
-          id: `evt_sc_${Date.now()}`,
+          id: `evt_sc_${now}`,
           type: 'skill_check_great',
           x: gate.x,
           z: gate.z,
-          message: 'GREAT CHECK! (+8% Gate)',
+          message: 'GREAT STOP! (+8% Gate)',
           sound: 'skill_check_great',
           playerId: p.id,
-          timestamp: Date.now(),
+          timestamp: now,
         });
       } else if (outcome === 'good') {
         p.score += 25;
-        gate.unlockProgress = Math.min(100, gate.unlockProgress + 3);
+        gate.unlockProgress = Math.min(100, gate.unlockProgress + 4);
         p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
       } else {
         gate.unlockProgress = Math.max(0, gate.unlockProgress - 4);
         p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
         this.registerNoise(gate.x, gate.z, 34);
         this.emitEvent({
-          id: `evt_sc_${Date.now()}`,
+          id: `evt_sc_${now}`,
           type: 'skill_check_miss',
           x: gate.x,
           z: gate.z,
           message: 'MISSED CHECK! Gate sparks alerted the Entity!',
           sound: 'skill_check_miss',
           playerId: p.id,
-          timestamp: Date.now(),
+          timestamp: now,
         });
       }
       if (gate.unlockProgress >= 100 && !gate.isOpen) {
@@ -1062,13 +1083,13 @@ export class GameEngine {
         p.actionLabel = null;
         p.actionProgress = 0;
         this.emitEvent({
-          id: `evt_${Date.now()}`,
+          id: `evt_${now}`,
           type: 'gate_opened',
           x: gate.x,
           z: gate.z,
           message: `${gate.label} IS OPEN! ESCAPE NOW!`,
           sound: 'exit_unlocked',
-          timestamp: Date.now(),
+          timestamp: now,
         });
       }
       this.broadcastState();
@@ -1377,8 +1398,14 @@ export class GameEngine {
     p.hearts = Math.max(0, Math.round((p.hearts - 0.5) * 10) / 10);
     if (p.hearts > 0) {
       // 1st bonk: Half Heart (1/2) + rotating crown of daze stars (3.0s) + strong 4.2s escape adrenaline burst!
-      // Also extend Entity's blade-wipe cooldown slightly so the survivor has a real second chance to escape!
+      // Pause the Entity from chasing for 2.2s (blade-wipe gloat) so the player has a real chance to run & break LOS!
       this.creature.attackCooldown = Math.max(this.getEntityPhaseStats().cooldown, 2.35);
+      this.bonkChasePauseTimer = 2.2;
+      this.creature.behavior = 'patrol';
+      this.creature.targetPlayerId = null;
+      this.creature.speed = 0;
+      this.entityPath = [];
+      this.lastSeenPos = null;
       p.hitBoostTimer = 4.2;
       p.dazedTimer = 3.0;
       this.emitEvent({
@@ -1456,6 +1483,7 @@ export class GameEngine {
       p.chairId = bestChair.id;
       p.x = bestChair.x;
       p.z = bestChair.z;
+      p.yaw = bestChair.rotation + Math.PI;
     }
     p.status = 'chaired';
     p.chairTimer = p.chairCount === 1 ? 120 : 75; // 2:00 on 1st capture, 1:15 on 2nd capture (20-min balance)
@@ -1470,6 +1498,29 @@ export class GameEngine {
       timestamp: Date.now(),
     });
     this.checkRoundEnd();
+  }
+
+  /** Tied survivor calls for help from a Blood Chair — notifies all active players! */
+  public handleCallForHelp(id: string): void {
+    if (this.phase !== 'playing') return;
+    const p = this.players.get(id);
+    if (!p || p.status !== 'chaired') return;
+    const now = Date.now();
+    const last = this.helpPingCooldowns.get(id) ?? 0;
+    if (now - last < 3800) return;
+    this.helpPingCooldowns.set(id, now);
+    const cleanName = p.name.replace(' [AI]', '');
+    this.emitEvent({
+      id: `evt_${now}`,
+      type: 'help_ping',
+      x: p.x,
+      z: p.z,
+      vfx: 'stun',
+      message: `${cleanName} needs help!`,
+      sound: 'help_ping',
+      playerId: p.id,
+      timestamp: now,
+    });
   }
 
   private escapePlayer(p: PlayerState): void {
@@ -1724,7 +1775,16 @@ export class GameEngine {
               victim.chairId = null;
               victim.status = 'alive';
               victim.hearts = 0.5;
+              victim.y = 1.65;
+              victim.isCrouching = false;
+              victim.isRunning = false;
+              victim.flashlightOn = true;
               victim.hitBoostTimer = p.role === 'rescuer' ? 3.8 : 3.2;
+              // Ensure rescued survivor lands on guaranteed walkable ground (never wedged in a wall-side chair!)
+              if (this.map && !isWalkable(this.map, victim.x, victim.z, 0.36, this.doors)) {
+                victim.x = p.x;
+                victim.z = p.z;
+              }
               p.score += 250;
               this.activeChannels.delete(p.id);
               p.actionLabel = null;
@@ -1757,6 +1817,10 @@ export class GameEngine {
             if (p.actionProgress >= 100) {
               victim.status = 'alive';
               victim.hearts = 0.5;
+              victim.y = 1.65;
+              victim.isCrouching = false;
+              victim.isRunning = false;
+              victim.flashlightOn = true;
               victim.downedTimer = 0;
               victim.hitBoostTimer = 3.0;
               p.score += 200;
@@ -1899,6 +1963,15 @@ export class GameEngine {
 
   private updateCreatureAI(dt: number, now: number): void {
     if (this.creature.stunTimer > 0) return;
+
+    // Post-1st-bonk 2.2s chase pause: Entity wipes her blade & stands still so the bonked survivor can escape!
+    if (this.bonkChasePauseTimer > 0) {
+      this.bonkChasePauseTimer = Math.max(0, this.bonkChasePauseTimer - dt);
+      this.creature.speed = 0;
+      this.creature.behavior = 'patrol';
+      this.creature.targetPlayerId = null;
+      return;
+    }
 
     // Handle active pallet breaking animation
     if (this.breakingPalletId) {

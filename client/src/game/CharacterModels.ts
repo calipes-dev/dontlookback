@@ -683,6 +683,48 @@ export function buildSilhouetteOverlay(
   return g;
 }
 
+/** Clean text-only floating nameplate sprite anchored above each Survivor character (NO card/border/colors, NEVER on Entity!) */
+export function buildNameplateSprite(rawName: string, _role?: SurvivorRole): THREE.Sprite {
+  const displayName = (rawName || 'Survivor').replace(/\s*\[AI\]$/i, ' [AI]').trim().slice(0, 18);
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '700 44px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    // Subtle dark text shadow only (no card, no border, no colors) so white text stays readable in light & dark
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(displayName, canvas.width / 2, canvas.height / 2, canvas.width - 24);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    fog: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.name = 'nameplate';
+  sprite.scale.set(1.5, 0.28, 1);
+  sprite.position.set(0, 2.08, 0);
+  sprite.renderOrder = 20;
+  sprite.userData.labelKey = displayName;
+  return sprite;
+}
+
 const damp = (cur: number, target: number, lambda: number, dt: number): number =>
   cur + (target - cur) * Math.min(1, 1 - Math.exp(-lambda * dt));
 
@@ -845,23 +887,25 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     legRPitch = -0.15 + crawl * 0.28;
     shinRPitch = -0.35;
   } else if (p.isChaired) {
-    // Seated struggling on the Blood Chair
-    bodyY = 0.12;
+    // Seated squarely ON the Blood Chair seat facing straight forward, arms bound on armrests, knees bent!
+    bodyY = -0.12;
     // Desperate struggle against the ropes: bursts of thrashing, then exhausted slump
     const burst = Math.pow(Math.max(0, Math.sin(p.time * 0.9)), 3);
-    torsoPitch = 0.05 + Math.sin(p.time * 9) * 0.08 * burst + (1 - burst) * 0.12;
-    torsoRoll = Math.sin(p.time * 7.5) * 0.14 * burst;
-    torsoYaw = Math.sin(p.time * 5.5) * 0.18 * burst;
-    headPitchOverride = 0.35 * (1 - burst) - 0.2 * burst;
-    headYawOverride = Math.sin(p.time * 4) * 0.4 * burst;
-    armLPitch = 0.45;
-    forearmLPitch = 0.8;
-    armRPitch = 0.45;
-    forearmRPitch = 0.8;
-    legLPitch = 1.35;
-    shinLPitch = -1.35;
-    legRPitch = 1.35;
-    shinRPitch = -1.35;
+    torsoPitch = 0.04 + Math.sin(p.time * 9) * 0.07 * burst + (1 - burst) * 0.09;
+    torsoRoll = Math.sin(p.time * 7.5) * 0.1 * burst;
+    torsoYaw = Math.sin(p.time * 5.5) * 0.12 * burst;
+    headPitchOverride = 0.22 * (1 - burst) - 0.14 * burst;
+    headYawOverride = Math.sin(p.time * 3.8) * 0.32 * burst;
+    armLPitch = 0.55;
+    armLRoll = -0.18;
+    forearmLPitch = 0.85;
+    armRPitch = 0.55;
+    armRRoll = 0.18;
+    forearmRPitch = 0.85;
+    legLPitch = 1.42;
+    shinLPitch = -1.42;
+    legRPitch = 1.42;
+    shinRPitch = -1.42;
   } else if (p.isCastingSkill) {
     // Dramatic raised-arm prayer / role skill cast flourish!
     const pulse = Math.sin(p.time * 14) * 0.12;

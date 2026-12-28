@@ -1224,6 +1224,33 @@ class SoundEngine {
       osc.stop(now + 1.2);
     });
   }
+  /** Urgent two-tone distress chime when a tied teammate calls for help! */
+  public playHelpPing(): void {
+    this.init();
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(0.85);
+
+    const notes = [
+      { f: 740, start: 0, dur: 0.18 },
+      { f: 987.77, start: 0.16, dur: 0.22 },
+      { f: 740, start: 0.4, dur: 0.16 },
+      { f: 1174.66, start: 0.54, dur: 0.28 },
+    ];
+    for (const n of notes) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(n.f, now + n.start);
+      g.gain.setValueAtTime(0.001, now + n.start);
+      g.gain.linearRampToValueAtTime(0.32, now + n.start + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+  }
 }
 
 export const soundEngine = new SoundEngine();

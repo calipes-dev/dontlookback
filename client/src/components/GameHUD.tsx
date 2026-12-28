@@ -22,6 +22,7 @@ import {
   LogOut,
   Pause,
   Wifi,
+  Megaphone,
 } from 'lucide-react';
 import { GeneratedMap, LocationTheme, RoomStatePayload, SkillCheckOutcome } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
@@ -83,6 +84,7 @@ interface GameHUDProps {
   onInteract: () => void;
   onInteractStop?: () => void;
   onUseSkill: () => void;
+  onCallHelp?: () => void;
   onToggleFlashlight: () => void;
   onCycleSpectator: () => void;
   onOpenSettings: () => void;
@@ -344,6 +346,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onInteract,
   onInteractStop,
   onUseSkill,
+  onCallHelp,
   onToggleFlashlight,
   onCycleSpectator,
   onOpenSettings,
@@ -419,6 +422,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [mobileCrouchActive, setMobileCrouchActive] = useState(false);
   const [mobilePauseOpen, setMobilePauseOpen] = useState(false);
   const [desktopPauseOpen, setDesktopPauseOpen] = useState(false);
+  const [helpPingCd, setHelpPingCd] = useState(0);
   const wasPointerLockedRef = useRef(false);
   const [smoothActionProg, setSmoothActionProg] = useState(0);
   const smoothActionRef = useRef({ label: null as string | null, value: 0, target: 0 });
@@ -449,6 +453,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
   }, [isMobile, countdownNum]);
+
+  // 4s cooldown tick for the Blood Chair "NEED HELP!" distress button
+  useEffect(() => {
+    if (helpPingCd <= 0) return;
+    const id = window.setInterval(() => {
+      setHelpPingCd((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [helpPingCd > 0]);
+
+  const handlePressCallHelp = () => {
+    if (helpPingCd > 0) return;
+    setHelpPingCd(4);
+    onCallHelp?.();
+  };
+
+  useEffect(() => {
+    if (isMobile || local?.status !== 'chaired') return;
+    const onKeyH = (e: KeyboardEvent) => {
+      if (e.code === 'KeyH' && !e.repeat) {
+        handlePressCallHelp();
+      }
+    };
+    window.addEventListener('keydown', onKeyH);
+    return () => window.removeEventListener('keydown', onKeyH);
+  }, [isMobile, local?.status, helpPingCd]);
 
   // Smooth 60 FPS decimal interpolation for Decoding / Rescuing / Reviving / Gate / Chest progress bar!
   const activeActionLabel = local?.status === 'alive' ? local.actionLabel : null;
@@ -568,6 +598,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   };
 
   const stopHoldInteract = () => {
+    // If the calibration wheel is showing, stopping decoding (releasing Hand/E) evaluates the RED stop zone!
+    if (skillCheckRef.current) {
+      triggerSkillCheckAttempt(false);
+    }
     if (!holdingInteractRef.current) return;
     holdingInteractRef.current = false;
     setHoldingInteractUi(false);
@@ -598,7 +632,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     }
   }, [isMobile, mobileRunActive, vitals.isExhausted, vitals.stamina, onToggleMobileRun]);
 
-  // 1-Tap Calibration Skill Check Ring (triggers every ~11-16s while cleansing a Shrine or unlocking a Gate!)
+  // Release-to-Stop Calibration Wheel (triggers while decoding a Shrine or unlocking a Gate!)
+  // Stopping decoding (releasing Hand / E) while the needle is in the RED zone passes silently without alerting the Entity!
   const isCalibrating =
     local?.status === 'alive' &&
     Boolean(local.actionLabel) &&
@@ -606,17 +641,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   const [skillCheck, setSkillCheck] = useState<{
     angle: number; // 0..360 current needle angle
-    zoneStart: number; // start of white Good zone
-    zoneSize: number; // total Good zone size (48 deg)
-    greatStart: number; // start of gold Great zone (15 deg)
+    zoneStart: number; // start of RED safe stop zone
+    zoneSize: number; // total RED safe stop zone size (64 deg)
+    greatStart: number; // center bullseye inside RED zone (18 deg)
     greatSize: number;
   } | null>(null);
   const skillCheckRef = useRef(skillCheck);
   skillCheckRef.current = skillCheck;
 
-  const triggerSkillCheckAttempt = () => {
+  const triggerSkillCheckAttempt = (alsoStopDecoding = true) => {
     const sc = skillCheckRef.current;
     if (!sc) return;
+    skillCheckRef.current = null;
     setSkillCheck(null);
     let outcome: SkillCheckOutcome = 'miss';
     if (sc.angle >= sc.greatStart && sc.angle <= sc.greatStart + sc.greatSize) {
@@ -626,11 +662,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     }
     soundEngine.playSkillCheck(outcome);
     onSkillCheck?.(outcome);
+    if (alsoStopDecoding && holdingInteractRef.current) {
+      holdingInteractRef.current = false;
+      setHoldingInteractUi(false);
+      onInteractStop?.();
+    }
   };
 
   useEffect(() => {
     if (!isCalibrating) {
-      setSkillCheck(null);
+      // If the player stopped decoding while the wheel was active (e.g., released E or walked away), evaluate it now!
+      if (skillCheckRef.current) {
+        triggerSkillCheckAttempt(false);
+      }
       return;
     }
     let timerId: number | null = null;
@@ -638,13 +682,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       const delay = 9500 + Math.random() * 5500;
       timerId = window.setTimeout(() => {
         if (!skillCheckRef.current) {
-          const zoneStart = 120 + Math.floor(Math.random() * 145);
+          const zoneStart = 115 + Math.floor(Math.random() * 140);
           setSkillCheck({
             angle: 0,
             zoneStart,
-            zoneSize: 52,
-            greatStart: zoneStart + 4,
-            greatSize: 16,
+            zoneSize: 64,
+            greatStart: zoneStart + 23,
+            greatSize: 18,
           });
         }
         scheduleNext();
@@ -667,7 +711,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       last = now;
       const cur = skillCheckRef.current;
       if (!cur) return;
-      const nextAngle = cur.angle + dt * 255; // smooth 1.4s sweep
+      const nextAngle = cur.angle + dt * 215; // smooth ~1.67s sweep so stopping in RED is fair on mobile & PC
       if (nextAngle >= 360) {
         skillCheckRef.current = null;
         setSkillCheck(null);
@@ -682,27 +726,115 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     };
     raf = requestAnimationFrame(step);
 
-    const onKey = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
-        triggerSkillCheckAttempt();
+        triggerSkillCheckAttempt(true);
       }
     };
-    window.addEventListener('keydown', onKey);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'KeyE' && skillCheckRef.current) {
+        // Releasing [E] (stopping decoding) evaluates the RED stop zone!
+        triggerSkillCheckAttempt(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp, true);
     return () => {
       active = false;
       cancelAnimationFrame(raf);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp, true);
     };
   }, [Boolean(skillCheck)]);
   const joyTouchId = useRef<number | null>(null);
   const joyCenter = useRef({ x: 0, y: 0 });
   const lookTouchId = useRef<number | null>(null);
   const lastLook = useRef({ x: 0, y: 0 });
+  const canMove = local?.status === 'alive' || local?.status === 'downed';
+
+  const isTouchStillActive = (touches: React.TouchList | TouchList, id: number | null): boolean => {
+    if (id === null) return false;
+    for (let i = 0; i < touches.length; i++) {
+      if (touches[i].identifier === id) return true;
+    }
+    return false;
+  };
+
+  const resetAllTouchControls = () => {
+    joyTouchId.current = null;
+    lookTouchId.current = null;
+    eyeTouchId.current = null;
+    setJoyOffset({ x: 0, y: 0 });
+    setJoyOrigin(null);
+    setJoyActive(false);
+    setEyeFreeLookActive(false);
+    onFreeLookChange?.(false);
+    onJoystickMove(0, 0);
+    if (holdingInteractRef.current) {
+      holdingInteractRef.current = false;
+      setHoldingInteractUi(false);
+      onInteractStop?.();
+    }
+  };
+
+  // CRITICAL: Reset stuck touch IDs whenever player status transitions (e.g. chaired -> rescued!),
+  // because unmounting the touch divs while a finger is down skips onTouchEnd and would permanently jam joyTouchId!
+  const localStatus = local?.status ?? null;
+  useEffect(() => {
+    if (!isMobile) return;
+    resetAllTouchControls();
+    if (localStatus !== 'alive') {
+      setMobileRunActive(false);
+      setMobileCrouchActive(false);
+      onToggleMobileRun(false);
+      onToggleMobileCrouch(false);
+    }
+  }, [isMobile, canMove, localStatus, mobilePauseOpen, timeUpJumpscare]);
+
+  // Global mobile touch-end/cancel/blur failsafe so OS gesture interruptions NEVER leave joystick or camera wedged!
+  useEffect(() => {
+    if (!isMobile) return;
+    const handleGlobalTouchEnd = (ev: TouchEvent) => {
+      if (joyTouchId.current !== null && !isTouchStillActive(ev.touches, joyTouchId.current)) {
+        joyTouchId.current = null;
+        setJoyOffset({ x: 0, y: 0 });
+        setJoyOrigin(null);
+        setJoyActive(false);
+        onJoystickMove(0, 0);
+      }
+      if (lookTouchId.current !== null && !isTouchStillActive(ev.touches, lookTouchId.current)) {
+        lookTouchId.current = null;
+      }
+      if (eyeTouchId.current !== null && !isTouchStillActive(ev.touches, eyeTouchId.current)) {
+        eyeTouchId.current = null;
+        setEyeFreeLookActive(false);
+        onFreeLookChange?.(false);
+      }
+    };
+    const handleVisibilityOrBlur = () => {
+      resetAllTouchControls();
+    };
+    window.addEventListener('touchend', handleGlobalTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', handleGlobalTouchEnd, { passive: true });
+    window.addEventListener('blur', handleVisibilityOrBlur);
+    document.addEventListener('visibilitychange', handleVisibilityOrBlur);
+    return () => {
+      window.removeEventListener('touchend', handleGlobalTouchEnd);
+      window.removeEventListener('touchcancel', handleGlobalTouchEnd);
+      window.removeEventListener('blur', handleVisibilityOrBlur);
+      document.removeEventListener('visibilitychange', handleVisibilityOrBlur);
+    };
+  }, [isMobile]);
 
   const handleJoyStart = (e: React.TouchEvent) => {
+    // Auto-heal stale joyTouchId if the previous touch is no longer physically on screen!
+    if (joyTouchId.current !== null && !isTouchStillActive(e.touches, joyTouchId.current)) {
+      joyTouchId.current = null;
+    }
     if (joyTouchId.current !== null) return;
     const t = e.changedTouches[0];
+    if (!t) return;
     joyTouchId.current = t.identifier;
     joyCenter.current = { x: t.clientX, y: t.clientY };
     setJoyOrigin({ x: t.clientX, y: t.clientY });
@@ -711,42 +843,64 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   };
 
   const handleJoyMove = (e: React.TouchEvent) => {
+    if (joyTouchId.current === null) return;
+    let t: React.Touch | null = null;
     for (let i = 0; i < e.changedTouches.length; i++) {
-      const t = e.changedTouches[i];
-      if (t.identifier === joyTouchId.current) {
-        const dx = t.clientX - joyCenter.current.x;
-        const dy = t.clientY - joyCenter.current.y;
-        const maxR = 38;
-        const dist = Math.hypot(dx, dy);
-        const clamped = dist > maxR ? maxR / dist : 1;
-        const ox = dx * clamped;
-        const oy = dy * clamped;
-        setJoyOffset({ x: ox, y: oy });
-        onJoystickMove(ox / maxR, oy / maxR);
+      if (e.changedTouches[i].identifier === joyTouchId.current) {
+        t = e.changedTouches[i];
+        break;
       }
     }
+    if (!t) {
+      for (let i = 0; i < e.touches.length; i++) {
+        if (e.touches[i].identifier === joyTouchId.current) {
+          t = e.touches[i];
+          break;
+        }
+      }
+    }
+    if (!t) return;
+    const dx = t.clientX - joyCenter.current.x;
+    const dy = t.clientY - joyCenter.current.y;
+    const maxR = 38;
+    const dist = Math.hypot(dx, dy);
+    const clamped = dist > maxR ? maxR / dist : 1;
+    const ox = dx * clamped;
+    const oy = dy * clamped;
+    setJoyOffset({ x: ox, y: oy });
+    onJoystickMove(ox / maxR, oy / maxR);
   };
 
   const handleJoyEnd = (e: React.TouchEvent) => {
+    let ended = false;
     for (let i = 0; i < e.changedTouches.length; i++) {
       if (e.changedTouches[i].identifier === joyTouchId.current) {
-        joyTouchId.current = null;
-        setJoyOffset({ x: 0, y: 0 });
-        setJoyOrigin(null);
-        setJoyActive(false);
-        onJoystickMove(0, 0);
+        ended = true;
+        break;
       }
+    }
+    if (ended || (joyTouchId.current !== null && !isTouchStillActive(e.touches, joyTouchId.current))) {
+      joyTouchId.current = null;
+      setJoyOffset({ x: 0, y: 0 });
+      setJoyOrigin(null);
+      setJoyActive(false);
+      onJoystickMove(0, 0);
     }
   };
 
   const handleLookStart = (e: React.TouchEvent) => {
+    if (lookTouchId.current !== null && !isTouchStillActive(e.touches, lookTouchId.current)) {
+      lookTouchId.current = null;
+    }
     if (lookTouchId.current !== null) return;
     const t = e.changedTouches[0];
+    if (!t) return;
     lookTouchId.current = t.identifier;
     lastLook.current = { x: t.clientX, y: t.clientY };
   };
 
   const handleLookMove = (e: React.TouchEvent) => {
+    if (lookTouchId.current === null) return;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === lookTouchId.current) {
@@ -759,14 +913,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   };
 
   const handleLookEnd = (e: React.TouchEvent) => {
+    let ended = false;
     for (let i = 0; i < e.changedTouches.length; i++) {
       if (e.changedTouches[i].identifier === lookTouchId.current) {
-        lookTouchId.current = null;
+        ended = true;
+        break;
       }
     }
+    if (ended || (lookTouchId.current !== null && !isTouchStillActive(e.touches, lookTouchId.current))) {
+      lookTouchId.current = null;
+    }
   };
-
-  const canMove = local?.status === 'alive' || local?.status === 'downed';
 
   return (
     <div
@@ -1207,11 +1364,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               }`}
             >
               <BookOpen className={isMobile ? 'w-2.5 h-2.5 shrink-0' : 'w-3 h-3 shrink-0'} />
-              <span className="truncate">
-                {isMobile
-                  ? `${activeVerse.reference} • Speak Aloud`
-                  : `Recite Aloud (+22% Shrine / Repel Entity) • ${activeVerse.reference}`}
-              </span>
+              <span className="truncate">{activeVerse.reference}</span>
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <span
@@ -1276,61 +1429,61 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* CALIBRATION SKILL CHECK RING (Shrines & Exit Gates — Space on Desktop / 1-Tap on Mobile!) */}
+      {/* CALIBRATION SKILL CHECK WHEEL (Stop decoding inside the RED zone — silent, will NOT notify the Entity!) */}
       {skillCheck && local?.status === 'alive' && (
         <button
           type="button"
           onTouchStart={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            triggerSkillCheckAttempt();
+            triggerSkillCheckAttempt(true);
           }}
           onClick={(e) => {
             e.stopPropagation();
-            triggerSkillCheckAttempt();
+            triggerSkillCheckAttempt(true);
           }}
           className="pointer-events-auto fixed top-[42%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center cursor-pointer active:scale-95"
-          aria-label="Calibration Skill Check"
+          aria-label="Stop decoding in red zone"
         >
           <svg viewBox="0 0 120 120" className="w-full h-full drop-shadow-[0_0_18px_rgba(0,0,0,0.95)]">
             <circle cx="60" cy="60" r="46" fill="rgba(9,9,11,0.72)" stroke="rgba(255,255,255,0.22)" strokeWidth="7" />
-            {/* White Good Zone arc */}
+            {/* RED Safe Stop Zone arc (stopping decoding here will NOT notify the Entity!) */}
             <circle
               cx="60"
               cy="60"
               r="46"
               fill="none"
-              stroke="#e4e4e7"
-              strokeWidth="8"
+              stroke="#ef4444"
+              strokeWidth="10"
               strokeDasharray={`${(skillCheck.zoneSize / 360) * 289} 289`}
               transform={`rotate(${skillCheck.zoneStart - 90} 60 60)`}
             />
-            {/* Gold Great Zone arc */}
+            {/* Bright Crimson-Gold Center Bullseye inside RED Zone */}
             <circle
               cx="60"
               cy="60"
               r="46"
               fill="none"
-              stroke="#fbbf24"
-              strokeWidth="9"
+              stroke="#fca5a5"
+              strokeWidth="10"
               strokeDasharray={`${(skillCheck.greatSize / 360) * 289} 289`}
               transform={`rotate(${skillCheck.greatStart - 90} 60 60)`}
             />
-            {/* Sweeping Crimson/White Needle */}
+            {/* High-Contrast Sweeping White Needle */}
             <line
               x1="60"
               y1="60"
               x2="60"
               y2="10"
-              stroke="#ef4444"
+              stroke="#ffffff"
               strokeWidth="3.5"
               strokeLinecap="round"
               transform={`rotate(${skillCheck.angle} 60 60)`}
             />
             <circle cx="60" cy="60" r="5" fill="#fafafa" />
           </svg>
-          <span className="absolute bottom-2 text-[9px] sm:text-[10px] font-mono-hud font-bold uppercase tracking-widest text-amber-300 bg-black/80 px-2 py-0.5 rounded">
-            {isMobile ? 'TAP!' : 'SPACE'}
+          <span className="absolute bottom-2 text-[9px] sm:text-[10px] font-mono-hud font-bold uppercase tracking-widest text-red-300 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+            STOP
           </span>
         </button>
       )}
@@ -1436,20 +1589,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </button>
       )}
 
-      {/* KNOCKED DOWN (0 HEART) CRAWL BANNER */}
+      {/* KNOCKED DOWN TIMER TEXT ONLY (No card, no descriptions!) */}
       {local?.status === 'downed' && (
         <div
-          className={`absolute left-1/2 -translate-x-1/2 z-30 rounded-xl bg-red-950/90 border-2 border-red-500 text-center shadow-2xl ${
-            isMobile ? 'top-16 px-3.5 py-2 max-w-[75%]' : 'top-28 px-5 py-3'
+          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-30 text-center drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)] ${
+            isMobile ? 'top-16' : 'top-24'
           }`}
         >
-          <p className={`font-horror font-bold text-red-200 tracking-wider ${isMobile ? 'text-sm' : 'text-lg'}`}>
-            KNOCKED DOWN (0 HEART) — {Math.ceil(local.downedTimer)}s
-          </p>
-          <p className="text-[10px] sm:text-[11px] text-red-200/90 mt-0.5">
-            {isMobile
-              ? 'Use the joystick to crawl toward teammates for a revive!'
-              : 'Crawl with WASD toward teammates to be revived before the Entity grabs you!'}
+          <p className={`font-horror font-bold text-red-400 tracking-wider ${isMobile ? 'text-sm' : 'text-lg'}`}>
+            DOWN — {Math.ceil(local.downedTimer)}s
           </p>
         </div>
       )}
@@ -1651,24 +1799,60 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Blood Chair Countdown Overlay */}
+      {/* Blood Chair Full-Screen Swipe-to-Look Layer (Mobile) */}
+      {isMobile && local?.status === 'chaired' && !mobilePauseOpen && (
+        <div
+          onTouchStart={handleLookStart}
+          onTouchMove={handleLookMove}
+          onTouchEnd={handleLookEnd}
+          onTouchCancel={handleLookEnd}
+          className="absolute top-14 inset-x-0 bottom-0 z-10 pointer-events-auto"
+        />
+      )}
+
+      {/* Blood Chair Text-Only Timer + Help Action Info (NO card, NO descriptions!) */}
       {local?.status === 'chaired' && (
-        <div className="absolute bottom-10 left-1/2 -translate-x-1/2 z-30 px-6 py-4 rounded-xl bg-red-950/90 border-2 border-red-500 text-center shadow-2xl">
-          <p className="font-horror text-xl font-bold text-red-200 tracking-wider">
-            TIED TO BLOOD CHAIR — {Math.ceil(local.chairTimer)}s
+        <div
+          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-30 text-center flex flex-col items-center gap-1.5 drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)] ${
+            isMobile ? 'bottom-4' : 'bottom-8'
+          }`}
+          onTouchStart={(e) => e.stopPropagation()}
+        >
+          <p className={`font-horror font-bold text-red-400 tracking-wider ${isMobile ? 'text-sm' : 'text-lg'}`}>
+            {Math.ceil(local.chairTimer)}s
           </p>
-          <p className="text-xs text-red-300/90 mt-1">
-            You are bound with ropes. Wait for a teammate to rescue you!
-          </p>
+          <button
+            type="button"
+            disabled={helpPingCd > 0}
+            onClick={(e) => {
+              e.stopPropagation();
+              handlePressCallHelp();
+            }}
+            className={`pointer-events-auto inline-flex items-center justify-center gap-1.5 font-semibold uppercase tracking-wider transition active:scale-95 cursor-pointer ${
+              isMobile ? 'text-[11px]' : 'text-xs'
+            } ${
+              helpPingCd > 0
+                ? 'text-zinc-400 cursor-not-allowed'
+                : 'text-amber-300 hover:text-amber-200 animate-pulse'
+            }`}
+          >
+            <Megaphone className={isMobile ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+            <span>
+              {helpPingCd > 0
+                ? `Help Sent (${helpPingCd}s)`
+                : isMobile
+                ? 'Tap for Help'
+                : 'Press (H) for Help'}
+            </span>
+          </button>
         </div>
       )}
 
-      {/* Spectator Overlay */}
+      {/* Spectator Minimal Controls (No description!) */}
       {local?.status === 'eliminated' && !timeUpJumpscare && (
-        <div className="absolute bottom-6 sm:bottom-8 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-4 sm:px-5 py-2 bg-[#0c0c0f]/92 border border-red-800/80 rounded-full pointer-events-auto shadow-2xl">
-          <Eye className="w-4 h-4 text-red-400 shrink-0" />
-          <span className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-zinc-200 whitespace-nowrap">
-            {spectateLabel ? `Spectating: ${spectateLabel}` : 'Eliminated — Spectating Squad'}
+        <div className="absolute bottom-6 sm:bottom-8 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 pointer-events-auto drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
+          <span className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-zinc-100 whitespace-nowrap">
+            {spectateLabel || 'Spectating'}
           </span>
           <button
             onClick={onCycleSpectator}
@@ -1679,20 +1863,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Escaped Waiting Overlay */}
+      {/* Escaped Text-Only (No card, no description!) */}
       {local?.status === 'escaped' && (
-        <div className="absolute top-1/3 left-1/2 -translate-x-1/2 z-20 px-6 py-4 bg-[#0b1410]/92 border border-emerald-600/80 text-center">
-          <p className="font-horror text-xl font-bold text-emerald-200 tracking-wider">YOU ESCAPED</p>
-          <p className="text-xs text-emerald-300/80 mt-1">
-            Waiting for remaining survivors to finish...
-          </p>
-        </div>
-      )}
-
-      {/* Subtle PC Click-to-Look Hint (shown ONLY if mouse isn't locked yet after countdown — NEVER blocks play!) */}
-      {!isMobile && !isPointerLocked && !desktopPauseOpen && canMove && countdownNum <= 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3.5 py-1 rounded-full bg-black/75 border border-white/15 text-[10px] font-mono-hud uppercase tracking-wider text-zinc-300">
-          Click screen to lock mouse &bull; [ESC] Pause
+        <div className="pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 z-20 text-center drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
+          <p className="font-horror text-xl font-bold text-emerald-300 tracking-wider">ESCAPED</p>
         </div>
       )}
 
@@ -1753,14 +1927,40 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <LogOut className="w-4 h-4" /> Quit Game
               </button>
             </div>
-
-            {!isMobile && (
-              <p className="text-[10px] text-zinc-500 mt-4 leading-relaxed">
-                WASD Move &bull; Shift Sprint &bull; C Crouch &bull; Hold E Action &bull; Alt Free-Look &bull; Q {roleInfo.skillName} &bull; V Mic &bull; F Light
-              </p>
-            )}
           </div>
         </div>
+      )}
+
+      {/* MOBILE LEFT-CENTER MIC / VOICE CHAT BUTTON (always accessible, even when chaired or spectating!) */}
+      {isMobile && local && !mobilePauseOpen && (
+        <button
+          type="button"
+          onTouchStart={(e) => {
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onEnableMic();
+          }}
+          style={{ left: 'max(0.5rem, env(safe-area-inset-left))' }}
+          className={`pointer-events-auto fixed top-1/2 -translate-y-1/2 z-30 flex items-center gap-1 px-2 py-1 rounded-full border text-[8px] font-bold uppercase tracking-wider active:scale-95 transition ${
+            voiceMicOn
+              ? 'bg-emerald-950/90 border-emerald-400 text-emerald-200'
+              : 'bg-red-950/90 border-red-500 text-red-200'
+          }`}
+          aria-label="Toggle Voice Mic"
+        >
+          {voiceMicOn ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+          <span>{voiceMicOn ? 'Mic' : 'Muted'}</span>
+          {voiceMicOn && (
+            <span className="w-3.5 h-1 rounded-full bg-zinc-900 overflow-hidden">
+              <span
+                className="block h-full bg-emerald-400 transition-all duration-75"
+                style={{ width: `${Math.max(15, Math.round(micLevel * 100))}%` }}
+              />
+            </span>
+          )}
+        </button>
       )}
 
       {/* ==================== MOBILE TOUCH CONTROLS (LANDSCAPE) ==================== */}
@@ -1783,26 +1983,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             onTouchCancel={handleLookEnd}
             className="absolute top-14 right-0 bottom-0 w-1/2 z-10 pointer-events-auto"
           />
-
-          {/* MOBILE LEFT-CENTER MIC / VOICE CHAT BUTTON (compact pill) */}
-          <button
-            type="button"
-            onTouchStart={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onEnableMic();
-            }}
-            style={{ left: 'max(0.5rem, env(safe-area-inset-left))' }}
-            className={`pointer-events-auto fixed top-1/2 -translate-y-1/2 z-20 flex items-center gap-1 px-2 py-1 rounded-full border text-[8px] font-bold uppercase tracking-wider active:scale-95 transition ${
-              voiceMicOn
-                ? 'bg-emerald-950/90 border-emerald-400 text-emerald-200'
-                : 'bg-red-950/90 border-red-500 text-red-200'
-            }`}
-            aria-label="Toggle Voice Mic"
-          >
-            {voiceMicOn ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
-            <span>{voiceMicOn ? 'Mic' : 'Muted'}</span>
-          </button>
 
           {/* MOBA-STYLE LEFT ANALOG JOYSTICK */}
           <div

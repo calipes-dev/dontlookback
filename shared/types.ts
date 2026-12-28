@@ -248,6 +248,7 @@ export interface GameEventPayload {
     | 'skill_check_great'
     | 'skill_check_miss'
     | 'entity_blinded'
+    | 'help_ping'
     | 'time_up';
   x?: number;
   z?: number;

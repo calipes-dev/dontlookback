@@ -45,6 +45,7 @@ import type { AmusementParkAnimHandles } from './AmusementParkBuilder';
 import {
   AnimatedGLBHandle,
   animateSurvivorRig,
+  buildNameplateSprite,
   buildRoleSurvivorRig,
   buildSilhouetteOverlay,
   getRoleHexColor,
@@ -67,6 +68,7 @@ interface SceneCallbacks {
   onInteract: () => void;
   onStopInteract?: () => void;
   onUseSkill: () => void;
+  onCallHelp?: () => void;
   onToggleMic?: () => void;
   onFlashlightBlind?: () => void;
   onPromptChange: (prompt: string | null) => void;
@@ -153,6 +155,8 @@ export class HorrorScene {
     {
       group: THREE.Group;
       silhouette: THREE.Group;
+      nameplate: THREE.Sprite;
+      name: string;
       role: SurvivorRole;
       targetX: number;
       targetZ: number;
@@ -162,7 +166,12 @@ export class HorrorScene {
     }
   >();
   private localPlayerMesh: THREE.Group | null = null;
+  private localNameplate: THREE.Sprite | null = null;
+  private localPlayerName = '';
   private localPlayerRole: SurvivorRole | null = null;
+  private chairMouseDragging = false;
+  private chairMouseLastX = 0;
+  private chairMouseLastY = 0;
   private creatureMesh: THREE.Group | null = null;
   private entitySilhouette: THREE.Group | null = null;
   // Pre-allocated zero-GC pooled Skill VFX (zero runtime Geometry/Material creation -> 60 FPS on mobile!)
@@ -334,6 +343,7 @@ export class HorrorScene {
     window.addEventListener('blur', this.handleWindowBlur);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('mousemove', this.handleMouseMove);
+    window.addEventListener('mouseup', this.handleWindowMouseUp);
     this.renderer.domElement.addEventListener('mousedown', this.handleCanvasMouseDown);
 
     this.lastFrameTime = performance.now();
@@ -1827,14 +1837,43 @@ export class HorrorScene {
     return root;
   }
 
-  private buildPlayerMesh(role: SurvivorRole): {
+  private buildPlayerMesh(role: SurvivorRole, name: string): {
     group: THREE.Group;
     silhouette: THREE.Group;
+    nameplate: THREE.Sprite;
   } {
     const group = buildRoleSurvivorRig(role, this.isMobileGpu);
     const silhouette = buildSilhouetteOverlay(getRoleHexColor(role), 1.0, false);
-    group.add(silhouette);
-    return { group, silhouette };
+    const nameplate = buildNameplateSprite(name, role);
+    group.add(silhouette, nameplate);
+    return { group, silhouette, nameplate };
+  }
+
+  /** Computes exact front-facing seated position & yaw for any Blood Chair (back against backrest, facing outward!) */
+  private getChairSeatPose(
+    chairId: string | null,
+    fallbackX: number,
+    fallbackZ: number,
+    fallbackYaw: number
+  ): { x: number; z: number; facingYaw: number; frontDirYaw: number } {
+    const chair = chairId
+      ? this.roomState?.chairs.find((ch) => ch.id === chairId) ?? this.map?.chairs.find((ch) => ch.id === chairId)
+      : undefined;
+    if (chair) {
+      return {
+        x: chair.x + Math.sin(chair.rotation) * 0.04,
+        z: chair.z + Math.cos(chair.rotation) * 0.04,
+        // Blood Chair backrest is at -Z (open front is +Z); Survivor face is at -Z -> rotate by +PI to sit facing front!
+        facingYaw: chair.rotation + Math.PI,
+        frontDirYaw: chair.rotation,
+      };
+    }
+    return {
+      x: fallbackX,
+      z: fallbackZ,
+      facingYaw: fallbackYaw,
+      frontDirYaw: fallbackYaw + Math.PI,
+    };
   }
 
   public syncState(state: RoomStatePayload, localId: string): void {
@@ -1855,9 +1894,21 @@ export class HorrorScene {
       if (this.localPlayerRole !== local.role) {
         if (this.localPlayerMesh) this.worldGroup.remove(this.localPlayerMesh);
         this.localPlayerRole = local.role;
+        this.localPlayerName = local.name;
         this.localPlayerMesh = buildRoleSurvivorRig(local.role, this.isMobileGpu);
+        this.localNameplate = buildNameplateSprite(local.name, local.role);
+        this.localPlayerMesh.add(this.localNameplate);
         this.localPlayerMesh.position.set(this.pos.x, 0, this.pos.z);
         this.worldGroup.add(this.localPlayerMesh);
+      } else if (this.localPlayerMesh && (!this.localNameplate || this.localPlayerName !== local.name)) {
+        if (this.localNameplate) {
+          this.localPlayerMesh.remove(this.localNameplate);
+          (this.localNameplate.material as THREE.SpriteMaterial).map?.dispose();
+          this.localNameplate.material.dispose();
+        }
+        this.localPlayerName = local.name;
+        this.localNameplate = buildNameplateSprite(local.name, local.role);
+        this.localPlayerMesh.add(this.localNameplate);
       }
       if (wasNull && this.creatureMesh) {
         this.creatureMesh.position.set(state.creature.x, 0, state.creature.z);
@@ -1875,8 +1926,21 @@ export class HorrorScene {
       const caughtNow =
         (this.prevLocalStatus === 'alive' || this.prevLocalStatus === 'downed') &&
         (local.status === 'chaired' || (local.status === 'eliminated' && !state.endedByTimeout));
+      const rescuedNow =
+        (this.prevLocalStatus === 'chaired' || this.prevLocalStatus === 'downed') &&
+        local.status === 'alive';
+
       if (caughtNow) {
         this.jumpscareTimer = 2.9;
+        this.mobileMove.x = 0;
+        this.mobileMove.y = 0;
+        this.velX = 0;
+        this.velZ = 0;
+        this.mobileRunning = false;
+        this.mobileCrouching = false;
+        this.holdingInteract = false;
+        this.mobileHoldingInteract = false;
+        this.freeLookActive = false;
         if (this.entitySilhouette) this.entitySilhouette.visible = false;
         this.catchChairPos.set(local.x, 0, local.z);
         // Find the clearest open walkable direction from the chair so walls/chair NEVER block the Entity's face!
@@ -1908,7 +1972,31 @@ export class HorrorScene {
           }
         }
         this.catchOpenAngle = bestAng;
+        // Aim initial chair orbit camera toward the front of the chair so player sees themselves seated & can swipe 360°!
+        const seatPose = this.getChairSeatPose(local.chairId, local.x, local.z, local.yaw);
+        this.yaw = seatPose.frontDirYaw;
+        this.targetYaw = seatPose.frontDirYaw;
+        this.pitch = -0.14;
+        this.targetPitch = -0.14;
         soundEngine.playJumpscare();
+      } else if (rescuedNow) {
+        // Cleanly release chair/downed state so rescued player can IMMEDIATELY move with joystick or WASD!
+        this.jumpscareTimer = 0;
+        this.mobileMove.x = 0;
+        this.mobileMove.y = 0;
+        this.velX = 0;
+        this.velZ = 0;
+        this.mobileRunning = false;
+        this.mobileCrouching = false;
+        this.holdingInteract = false;
+        this.mobileHoldingInteract = false;
+        this.freeLookActive = false;
+        this.currentEyeHeight = 1.65;
+        this.pos.set(local.x, 1.65, local.z);
+        this.flashlightOn = true;
+        this.callbacks.onFlashlightChange(true);
+        if (this.localPlayerMesh) this.localPlayerMesh.visible = true;
+        if (this.jumpscareLight) this.jumpscareLight.intensity = 0;
       }
       this.prevLocalStatus = local.status;
     }
@@ -1941,14 +2029,25 @@ export class HorrorScene {
       }
       activeIds.add(p.id);
       let entry = this.playerMeshes.get(p.id);
-      if (!entry || entry.role !== p.role) {
-        if (entry) this.worldGroup.remove(entry.group);
-        const built = this.buildPlayerMesh(p.role);
-        built.group.position.set(p.x, p.status === 'chaired' ? 0.25 : 0, p.z);
-        built.group.rotation.y = p.yaw;
+      if (!entry || entry.role !== p.role || entry.name !== p.name) {
+        if (entry) {
+          this.worldGroup.remove(entry.group);
+          (entry.nameplate.material as THREE.SpriteMaterial).map?.dispose();
+          entry.nameplate.material.dispose();
+        }
+        const built = this.buildPlayerMesh(p.role, p.name);
+        if (p.status === 'chaired') {
+          const seat = this.getChairSeatPose(p.chairId, p.x, p.z, p.yaw);
+          built.group.position.set(seat.x, 0, seat.z);
+          built.group.rotation.y = seat.facingYaw;
+        } else {
+          built.group.position.set(p.x, 0, p.z);
+          built.group.rotation.y = p.yaw;
+        }
         this.worldGroup.add(built.group);
         entry = {
           ...built,
+          name: p.name,
           role: p.role,
           targetX: p.x,
           targetZ: p.z,
@@ -1966,6 +2065,8 @@ export class HorrorScene {
     for (const [id, entry] of this.playerMeshes.entries()) {
       if (!activeIds.has(id)) {
         this.worldGroup.remove(entry.group);
+        (entry.nameplate.material as THREE.SpriteMaterial).map?.dispose();
+        entry.nameplate.material.dispose();
         this.playerMeshes.delete(id);
       }
     }
@@ -2300,7 +2401,10 @@ export class HorrorScene {
     this.windowSkyMats = [];
     this.playerMeshes.clear();
     this.localPlayerMesh = null;
+    this.localNameplate = null;
+    this.localPlayerName = '';
     this.localPlayerRole = null;
+    this.chairMouseDragging = false;
     this.entitySilhouette = null;
     this.lastEntityOccluded = true;
     for (const s of this.vfxPool) {
@@ -2335,16 +2439,39 @@ export class HorrorScene {
     this.callbacks.onPointerLockChange(this.isPointerLocked);
   };
 
-  private handleCanvasMouseDown = (): void => {
-    // Clicking the 3D viewport during active desktop play immediately locks mouse (no forced Pause popup!)
+  private handleCanvasMouseDown = (e: MouseEvent): void => {
     if (this.menuMode || this.isMobileGpu) return;
+    const local = this.roomState?.players.find((p) => p.id === this.localId);
+    // While tied in a Blood Chair on PC, allow easy click-and-drag orbiting around the chair even without pointer lock!
+    if (local?.status === 'chaired' && !this.isPointerLocked) {
+      this.chairMouseDragging = true;
+      this.chairMouseLastX = e.clientX;
+      this.chairMouseLastY = e.clientY;
+      return;
+    }
+    // Clicking the 3D viewport during active desktop play immediately locks mouse (no forced Pause popup!)
     if (this.roomState?.phase === 'playing' && (this.roomState.startCountdown ?? 0) <= 0 && !this.isPointerLocked) {
       this.requestPointerLock();
     }
   };
 
+  private handleWindowMouseUp = (): void => {
+    this.chairMouseDragging = false;
+  };
+
   private handleMouseMove = (e: MouseEvent): void => {
-    if (!this.isPointerLocked || this.menuMode) return;
+    if (this.menuMode) return;
+    if (!this.isPointerLocked) {
+      if (this.chairMouseDragging) {
+        const dx = e.clientX - this.chairMouseLastX;
+        const dy = e.clientY - this.chairMouseLastY;
+        this.chairMouseLastX = e.clientX;
+        this.chairMouseLastY = e.clientY;
+        this.targetYaw -= dx * 0.006;
+        this.targetPitch = Math.max(-0.55, Math.min(0.72, this.targetPitch - dy * 0.005));
+      }
+      return;
+    }
     const altFreeLook = this.freeLookActive || this.keysPressed.has('AltLeft') || this.keysPressed.has('AltRight');
     if (altFreeLook) {
       this.freeLookYawOffset -= e.movementX * 0.0026;
@@ -3165,17 +3292,35 @@ export class HorrorScene {
       }
     }
 
-    // Smooth 60 FPS interpolation, multi-joint animations & FAR ROLE-COLOR SILHOUETTES for teammates / AI bots!
+    // Smooth 60 FPS interpolation, floating nameplates & ONLY-WHEN-OCCLUDED role silhouettes for allies!
+    const localPlayerForLos = this.roomState.players.find((p) => p.id === this.localId);
+    const losRefX =
+      localPlayerForLos?.status === 'eliminated' || localPlayerForLos?.status === 'chaired'
+        ? this.camera.position.x
+        : this.pos.x;
+    const losRefZ =
+      localPlayerForLos?.status === 'eliminated' || localPlayerForLos?.status === 'chaired'
+        ? this.camera.position.z
+        : this.pos.z;
+
     for (const p of this.roomState.players) {
       const entry = this.playerMeshes.get(p.id);
       if (!entry) continue;
       const prevX = entry.group.position.x;
       const prevZ = entry.group.position.z;
-      const targetY = p.status === 'chaired' ? 0.25 : 0;
       const lerpAlpha = Math.min(1, 1 - Math.exp(-12 * dt));
-      entry.group.position.x += (entry.targetX - entry.group.position.x) * lerpAlpha;
-      entry.group.position.y += (targetY - entry.group.position.y) * lerpAlpha;
-      entry.group.position.z += (entry.targetZ - entry.group.position.z) * lerpAlpha;
+
+      let desiredYaw = entry.targetYaw;
+      if (p.status === 'chaired') {
+        // Sit squarely on the Blood Chair facing straight front out of the backrest!
+        const seat = this.getChairSeatPose(p.chairId, entry.targetX, entry.targetZ, entry.targetYaw);
+        entry.group.position.set(seat.x, 0, seat.z);
+        desiredYaw = seat.facingYaw;
+      } else {
+        entry.group.position.x += (entry.targetX - entry.group.position.x) * lerpAlpha;
+        entry.group.position.y += (0 - entry.group.position.y) * lerpAlpha;
+        entry.group.position.z += (entry.targetZ - entry.group.position.z) * lerpAlpha;
+      }
 
       const remoteTyping =
         Boolean(p.actionLabel) &&
@@ -3184,17 +3329,20 @@ export class HorrorScene {
           p.actionLabel!.startsWith('Closing Door') ||
           p.actionLabel!.startsWith('Unlocking'));
 
-      let desiredYaw = entry.targetYaw;
-      if (remoteTyping) {
+      if (remoteTyping && p.status !== 'chaired') {
         const padPos = this.findNearestNumpadTarget(entry.group.position.x, entry.group.position.z, p.actionLabel);
         if (padPos) {
           desiredYaw = Math.atan2(-(padPos.x - entry.group.position.x), -(padPos.z - entry.group.position.z));
         }
       }
-      let yawDiff = desiredYaw - entry.group.rotation.y;
-      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-      entry.group.rotation.y += yawDiff * Math.min(1, 1 - Math.exp(-12 * dt));
+      if (p.status === 'chaired') {
+        entry.group.rotation.y = desiredYaw;
+      } else {
+        let yawDiff = desiredYaw - entry.group.rotation.y;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        entry.group.rotation.y += yawDiff * Math.min(1, 1 - Math.exp(-12 * dt));
+      }
 
       const instSpeed = dt > 0.001 ? Math.hypot(entry.group.position.x - prevX, entry.group.position.z - prevZ) / dt : 0;
       entry.smoothSpeed += (instSpeed - entry.smoothSpeed) * Math.min(1, dt * 10);
@@ -3221,40 +3369,61 @@ export class HorrorScene {
       );
 
       // Throttle LOS occlusion check to 10Hz for rock-solid 60 FPS!
-      const distFromLocal = Math.hypot(entry.group.position.x - this.pos.x, entry.group.position.z - this.pos.z);
+      const distFromLocal = Math.hypot(entry.group.position.x - losRefX, entry.group.position.z - losRefZ);
       if (nowMs - this.lastLosCheckMs > 100) {
-        entry.lastOccluded = !hasLineOfSight(
+        const camSight = hasLineOfSight(
           this.map,
-          this.pos.x,
-          this.pos.z,
+          this.camera.position.x,
+          this.camera.position.z,
           entry.group.position.x,
           entry.group.position.z,
           this.roomState.doors
         );
+        const bodySight = hasLineOfSight(
+          this.map,
+          losRefX,
+          losRefZ,
+          entry.group.position.x,
+          entry.group.position.z,
+          this.roomState.doors
+        );
+        entry.lastOccluded = !(camSight || bodySight);
       }
       const occluded = entry.lastOccluded;
       const urgent = p.status === 'downed' || p.status === 'chaired';
-      const farAway = distFromLocal > 10.5;
-      const showSilhouette = urgent || farAway || occluded;
+
+      // NEVER show ally silhouette when in direct line of sight! Only show through-wall silhouette when occluded behind walls!
+      const showSilhouette = occluded;
       entry.silhouette.visible = showSilhouette;
 
-      // Keep detailed body visible when close (even if chaired, so you see the tied ropes clearly!)
+      // Always keep detailed sculpted 3D body visible whenever ally is in sight (or nearby)!
       const bodyPivot = entry.group.getObjectByName('bodyPivot');
-      if (bodyPivot) bodyPivot.visible = !farAway;
+      if (bodyPivot) bodyPivot.visible = !occluded || distFromLocal <= 18;
+
+      // Plain readable text-only nametag shown whenever teammate is in sight (no walls between you!)
+      // Keep steady height even when crouching!
+      const showName = !occluded && !p.isHiding;
+      entry.nameplate.visible = showName;
+      if (showName) {
+        const distScale = Math.max(1.0, Math.min(2.65, 0.85 + distFromLocal * 0.085));
+        entry.nameplate.scale.set(1.5 * distScale, 0.28 * distScale, 1);
+        entry.nameplate.position.y =
+          p.status === 'downed'
+            ? 0.96
+            : p.status === 'chaired'
+            ? 1.82
+            : 2.08 + Math.min(0.35, distFromLocal * 0.015);
+      }
 
       if (showSilhouette) {
         const smat = entry.silhouette.userData.mat as THREE.MeshBasicMaterial | undefined;
         if (smat) {
-          if (urgent && (farAway || occluded)) {
+          if (urgent) {
             smat.color.setHex(0xff2a2a);
             smat.opacity = 0.78 + Math.sin(tSec * 8.5) * 0.18;
-          } else if (urgent) {
-            // Up close while chaired/downed: subtle glow so tied ropes & body are super clear!
-            smat.color.setHex(0xff2a2a);
-            smat.opacity = 0.18;
           } else {
             smat.color.set(getRoleHexColor(p.role));
-            smat.opacity = farAway ? 0.82 : 0.52;
+            smat.opacity = distFromLocal > 12 ? 0.82 : 0.6;
           }
         }
         entry.silhouette.scale.y = p.status === 'downed' ? 0.38 : 1.0;
@@ -3423,12 +3592,18 @@ export class HorrorScene {
             this.jumpscareLight.intensity = Math.sin(nowMs * 0.075) > 0 ? 3.4 : 2.0;
           }
         } else {
-          // ---- PHASE 2 (1.5s -> 2.9s): CARRY & TIE TO BLOOD CHAIR WITH ROPES ----
+          // ---- PHASE 2 (1.5s -> 2.9s): CARRY & TIE TO BLOOD CHAIR WITH ROPES (FACING FRONT!) ----
           const tiePct = (elapsed - 1.5) / 1.4;
+          const seatPose = this.getChairSeatPose(local.chairId, cx, cz, this.yaw);
           if (this.entitySilhouette) this.entitySilhouette.visible = false;
           if (this.localPlayerMesh) {
             this.localPlayerMesh.visible = true;
-            this.localPlayerMesh.position.set(cx, 0.25, cz);
+            this.localPlayerMesh.position.set(seatPose.x, 0, seatPose.z);
+            this.localPlayerMesh.rotation.y = seatPose.facingYaw;
+            if (this.localNameplate) {
+              this.localNameplate.visible = true;
+              this.localNameplate.position.y = 1.82;
+            }
             animateSurvivorRig(
               this.localPlayerMesh,
               {
@@ -3487,20 +3662,26 @@ export class HorrorScene {
             this.lastSpectateLabel = null;
             this.callbacks.onSpectateTargetChange?.(null);
           }
+          const seatPose = this.getChairSeatPose(local.chairId, local.x, local.z, local.yaw);
           // Reuse pooledRoomLights[0] as warm overhead Blood Chair spotlight showing YOUR tied character & ropes!
           const chairPl = this.pooledRoomLights[0];
           if (chairPl) {
             chairPl.position.set(
-              local.x + Math.sin(this.yaw) * 0.55,
+              seatPose.x + Math.sin(seatPose.frontDirYaw) * 0.55,
               2.65,
-              local.z + Math.cos(this.yaw) * 0.55
+              seatPose.z + Math.cos(seatPose.frontDirYaw) * 0.55
             );
             chairPl.color.setHex(0xffdca8);
             chairPl.intensity = 3.2;
           }
           if (this.localPlayerMesh) {
             this.localPlayerMesh.visible = true;
-            this.localPlayerMesh.position.set(local.x, 0.25, local.z);
+            this.localPlayerMesh.position.set(seatPose.x, 0, seatPose.z);
+            this.localPlayerMesh.rotation.y = seatPose.facingYaw;
+            if (this.localNameplate) {
+              this.localNameplate.visible = true;
+              this.localNameplate.position.y = 1.82;
+            }
             animateSurvivorRig(
               this.localPlayerMesh,
               {
@@ -3518,11 +3699,32 @@ export class HorrorScene {
               dt
             );
           }
-          const chairCamX = local.x + Math.sin(this.yaw) * 2.4;
-          const chairCamZ = local.z + Math.cos(this.yaw) * 2.4;
-          this.tmpVec.set(chairCamX, 1.9, chairCamZ);
-          this.camera.position.lerp(this.tmpVec, Math.min(1, dt * 8));
-          this.camera.lookAt(local.x, 1.15, local.z);
+          // Full 360° swipe/drag orbit camera around the Blood Chair with wall-collision pull-in!
+          const orbitPitch = Math.max(-0.48, Math.min(0.72, this.pitch));
+          const maxOrbitR = 2.75;
+          const horizR = Math.cos(orbitPitch) * maxOrbitR;
+          const sinO = Math.sin(this.yaw);
+          const cosO = Math.cos(this.yaw);
+          let safeX = seatPose.x + sinO * horizR;
+          let safeZ = seatPose.z + cosO * horizR;
+          if (this.map) {
+            for (let step = 0.55; step <= horizR; step += 0.25) {
+              const tx = seatPose.x + sinO * step;
+              const tz = seatPose.z + cosO * step;
+              if (!isWalkable(this.map, tx, tz, 0.24, this.roomState.doors)) {
+                const clamped = Math.max(0.5, step - 0.28);
+                safeX = seatPose.x + sinO * clamped;
+                safeZ = seatPose.z + cosO * clamped;
+                break;
+              }
+            }
+          }
+          const camY = Math.max(0.72, Math.min(2.75, 1.48 - Math.sin(orbitPitch) * 1.45));
+          this.tmpVec.set(safeX, camY, safeZ);
+          this.camera.position.lerp(this.tmpVec, Math.min(1, dt * 11));
+          this.camera.up.set(0, 1, 0);
+          this.camera.lookAt(seatPose.x, 1.24, seatPose.z);
+          soundEngine.updateListener(this.camera.position.x, this.camera.position.y, this.camera.position.z, this.yaw);
         } else {
           if (this.chairFocusLight) this.chairFocusLight.intensity = 0;
           if (this.localPlayerMesh) this.localPlayerMesh.visible = false;
@@ -3791,6 +3993,10 @@ export class HorrorScene {
       this.localPlayerMesh.visible = true;
       this.localPlayerMesh.position.set(this.pos.x, 0, this.pos.z);
       this.localPlayerMesh.rotation.y = this.characterYaw;
+      if (this.localNameplate) {
+        this.localNameplate.visible = true;
+        this.localNameplate.position.y = isDowned ? 0.96 : 2.08;
+      }
       animateSurvivorRig(
         this.localPlayerMesh,
         {
@@ -4122,6 +4328,7 @@ export class HorrorScene {
     window.removeEventListener('blur', this.handleWindowBlur);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('mousemove', this.handleMouseMove);
+    window.removeEventListener('mouseup', this.handleWindowMouseUp);
     this.renderer.domElement.removeEventListener('mousedown', this.handleCanvasMouseDown);
     this.exitPointerLock();
     this.renderer.dispose();

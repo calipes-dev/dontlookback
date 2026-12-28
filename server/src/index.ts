@@ -320,6 +320,12 @@ io.on('connection', (socket) => {
     rooms.get(code)?.handleFlashlightBlind(socket.id);
   });
 
+  socket.on('call_help', () => {
+    const code = socketRoomMap.get(socket.id);
+    if (!code) return;
+    rooms.get(code)?.handleCallForHelp(socket.id);
+  });
+
   socket.on('voice_signal', ({ to, payload }: { to: string; payload: Record<string, unknown> }) => {
     if (!to) return;
     io.to(to).emit('voice_signal', { from: socket.id, payload });
