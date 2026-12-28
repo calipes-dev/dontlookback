@@ -25,6 +25,14 @@ import {
   createTatteredRobeTexture,
   createThemeTextures,
 } from './ProceduralTextures';
+import { getSculptedEntityHeadGeo, getSculptedEntityHunchGeo } from './SdfSculpt';
+import { computeGroundedFootTarget, solveSagittalLegIK } from './TwoBoneIK';
+import {
+  enhanceEntityFaceMaterial,
+  enhanceEntityRobeMaterial,
+  horrorShaderUniforms,
+} from './HorrorShaders';
+import { paintThemeTexturesAsync, WorkerThemeTextures } from './WorkerTextureLoader';
 import {
   ArticulatedCritter,
   buildMenuBackdropRoom,
@@ -135,6 +143,7 @@ export class HorrorScene {
   private parkAnims: AmusementParkAnimHandles | null = null;
   private tmpVec = new THREE.Vector3();
   private lastLosCheckMs = 0;
+  private lastEntityOccluded = true;
   private lastLightSortMs = 0;
   private lastEmittedPrompt: string | null = null;
   private windowSkyMats: THREE.MeshBasicMaterial[] = [];
@@ -475,11 +484,15 @@ export class HorrorScene {
     onProgress?.(12, 'Generating layout & pathways...');
     await waitFrame();
 
-    onProgress?.(38, 'Building 3D environment & textures...');
+    onProgress?.(22, 'Painting surface & normal maps in Web Worker...');
+    const workerTex = await paintThemeTexturesAsync(theme, this.isMobileGpu);
     await waitFrame();
-    this.loadMatchMap(seed, theme, localPlayerId);
 
-    onProgress?.(78, 'Compiling WebGL shaders & lighting...');
+    onProgress?.(54, 'Sculpting organic SDF characters & 3D world...');
+    await waitFrame();
+    this.loadMatchMap(seed, theme, localPlayerId, workerTex);
+
+    onProgress?.(82, 'Compiling WebGL shaders & lighting...');
     await waitFrame();
     this.renderer.compile(this.scene, this.camera);
 
@@ -491,7 +504,12 @@ export class HorrorScene {
     this.bonkSwingTimer = 0.6;
   }
 
-  public loadMatchMap(seed: number, theme: LocationTheme, localPlayerId: string): void {
+  public loadMatchMap(
+    seed: number,
+    theme: LocationTheme,
+    localPlayerId: string,
+    workerTex?: WorkerThemeTextures
+  ): void {
     this.menuMode = false;
     this.roomState = null;
     this.jumpscareTimer = 0;
@@ -533,7 +551,7 @@ export class HorrorScene {
     this.clearWorld();
 
     this.map = generateMap(seed, theme);
-    const tex = createThemeTextures(theme);
+    const tex = workerTex ?? { ...createThemeTextures(theme), floorNormal: null, wallNormal: null };
 
     // Balanced horror atmosphere per location (clearly readable yet spooky!)
     const themeMood: Record<LocationTheme, { bg: number; fog: number; density: number; light: number }> = {
@@ -555,15 +573,19 @@ export class HorrorScene {
 
     const floorMat = new THREE.MeshStandardMaterial({
       map: tex.floor,
-      bumpMap: this.isMobileGpu ? undefined : tex.floor,
+      normalMap: this.isMobileGpu ? undefined : tex.floorNormal ?? undefined,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      bumpMap: this.isMobileGpu || tex.floorNormal ? undefined : tex.floor,
       bumpScale: 0.035,
       roughness: 0.9,
       metalness: 0.08,
     });
-    const ceilMat = new THREE.MeshStandardMaterial({ map: tex.ceiling, roughness: 0.95 });
+    const ceilMat = new THREE.MeshLambertMaterial({ map: tex.ceiling });
     const wallMat = new THREE.MeshStandardMaterial({
       map: tex.wall,
-      bumpMap: this.isMobileGpu ? undefined : tex.wall,
+      normalMap: this.isMobileGpu ? undefined : tex.wallNormal ?? undefined,
+      normalScale: new THREE.Vector2(0.9, 0.9),
+      bumpMap: this.isMobileGpu || tex.wallNormal ? undefined : tex.wall,
       bumpScale: 0.045,
       roughness: 0.88,
     });
@@ -1415,7 +1437,7 @@ export class HorrorScene {
 
     // Local Player Role-Distinct 3rd-Person Character Rig (rebuilt to exact role on first syncState)
     this.localPlayerRole = 'decoder';
-    this.localPlayerMesh = buildRoleSurvivorRig('decoder');
+    this.localPlayerMesh = buildRoleSurvivorRig('decoder', this.isMobileGpu);
     tryAttachGLBModel('/models/survivor.glb', this.localPlayerMesh, 1.72, (h) => this.glbMixers.push(h));
     this.worldGroup.add(this.localPlayerMesh);
 
@@ -1445,12 +1467,15 @@ export class HorrorScene {
       metalness: 0.02,
     });
     const robeTex = createTatteredRobeTexture();
-    const robeMat = new THREE.MeshStandardMaterial({
-      map: robeTex,
-      color: 0x342c28,
-      roughness: 0.96,
-      side: THREE.DoubleSide,
-    });
+    // GPU vertex-rippling Victorian mourning gown shader + blood-soaked hem grime!
+    const robeMat = enhanceEntityRobeMaterial(
+      new THREE.MeshStandardMaterial({
+        map: robeTex,
+        color: 0x342c28,
+        roughness: 0.96,
+        side: THREE.DoubleSide,
+      })
+    );
     const shawlMat = new THREE.MeshStandardMaterial({
       map: robeTex,
       color: 0x191517,
@@ -1460,14 +1485,16 @@ export class HorrorScene {
     const ropeMat = new THREE.MeshLambertMaterial({ color: 0x5c4a38 });
     const faceTex = createMonsterFaceTexture();
     const faceBumpTex = createMonsterFaceBumpTexture();
-    // High-relief 3D wrinkle bump map + matte aged skin roughness so deep wrinkles NEVER bleach white!
-    const faceMat = new THREE.MeshStandardMaterial({
-      map: faceTex,
-      bumpMap: faceBumpTex,
-      bumpScale: 0.048,
-      roughness: 0.88,
-      metalness: 0.02,
-    });
+    // High-relief 3D wrinkle bump map + procedural GLSL living-horror skin shader + anti-whiteout clamp!
+    const faceMat = enhanceEntityFaceMaterial(
+      new THREE.MeshStandardMaterial({
+        map: faceTex,
+        bumpMap: faceBumpTex,
+        bumpScale: 0.052,
+        roughness: 0.88,
+        metalness: 0.02,
+      })
+    );
     const socketMat = new THREE.MeshBasicMaterial({ color: 0x050203 });
     // Piercing bright red eyes (fog: false so they burn through the dark horror fog from far away!)
     const brightRedEyeMat = new THREE.MeshBasicMaterial({ color: 0xff1624, fog: false });
@@ -1520,10 +1547,9 @@ export class HorrorScene {
     shawl.rotation.x = 0.2;
     g.add(shawl);
 
-    // Hunched bony upper back / collar
-    const hump = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), shawlMat);
-    hump.scale.set(1.25, 0.72, 0.92);
-    hump.position.set(0, 1.92, -0.02);
+    // Organic SDF-sculpted hunched bony shoulders & spine mantle (Surface Nets sculpted!)
+    const hump = new THREE.Mesh(getSculptedEntityHunchGeo(this.isMobileGpu), shawlMat);
+    hump.position.set(0, 1.84, 0.02);
     g.add(hump);
 
     // Frayed rope belt tied around cinched waist + hanging rusted iron cross talisman
@@ -1548,63 +1574,36 @@ export class HorrorScene {
     neck.rotation.x = 0.34;
     g.add(neck);
 
-    // ---- HEAD GROUP: Creepy Wrinkled Old Woman with Piercing Bright Red Eyes ----
+    // ---- HEAD GROUP: Seamless SDF-Sculpted Old-Woman Head (real 3D carved sunken sockets, hollow cheeks, hooked nose & glowing red eyes!) ----
     const headGroup = new THREE.Group();
     headGroup.name = 'headGroup';
     headGroup.position.set(0, 2.22, 0.24);
 
-    // Elongated gaunt cranium
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.238, 22, 18), skinMat);
-    skull.scale.set(0.85, 1.18, 0.94);
-    headGroup.add(skull);
+    const sculptedHead = new THREE.Mesh(getSculptedEntityHeadGeo(this.isMobileGpu), faceMat);
+    headGroup.add(sculptedHead);
 
-    // Front face shell mapped cleanly with our 512x512 deeply wrinkled old-woman texture!
-    // Note: rotation.y = PI/2 swaps local X (depth -> world +Z) and local Z (width -> world -X).
-    const facePlate = new THREE.Mesh(
-      new THREE.SphereGeometry(
-        0.243,
-        24,
-        20,
-        -Math.PI * 0.44,
-        Math.PI * 0.88,
-        Math.PI * 0.12,
-        Math.PI * 0.78
-      ),
-      faceMat
-    );
-    facePlate.scale.set(0.97, 1.2, 0.88);
-    facePlate.rotation.y = Math.PI / 2;
-    headGroup.add(facePlate);
-
-    // 3D Sculpted gaunt bony brow ridge & crooked witch-like hooked nose
-    const browRidge = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.04, 0.07), skinMat);
-    browRidge.position.set(0, 0.078, 0.215);
-    browRidge.rotation.x = 0.18;
-    const hookedNose = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.095, 7), skinMat);
-    hookedNose.position.set(0, -0.025, 0.252);
-    hookedNose.rotation.x = Math.PI * 0.58;
-    headGroup.add(browRidge, hookedNose);
-
-    // 3D Sunken Dark Sockets + BRIGHT GLOWING RED EYES + Additive Red Eye Halos!
-    [-0.068, 0.068].forEach((ex) => {
+    // 3D Glowing Bright Red Eyes nestled deep inside the SDF-carved orbital sockets + Additive Red Halos!
+    [-0.072, 0.072].forEach((ex) => {
       const socket = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8), socketMat);
-      socket.scale.set(1.15, 0.85, 0.65);
-      socket.position.set(ex, 0.032, 0.222);
+      socket.scale.set(1.2, 0.85, 0.65);
+      socket.position.set(ex, 0.034, 0.168);
 
-      const redIris = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 8), brightRedEyeMat);
-      redIris.position.set(ex, 0.032, 0.234);
+      const eyeGroup = new THREE.Group();
+      eyeGroup.name = ex < 0 ? 'redEyeL' : 'redEyeR';
+      eyeGroup.position.set(ex, 0.034, 0.184);
 
+      const redIris = new THREE.Mesh(new THREE.SphereGeometry(0.023, 10, 8), brightRedEyeMat);
       const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), eyeCoreMat);
-      eyeCore.position.set(ex, 0.032, 0.248);
-
+      eyeCore.position.z = 0.014;
       const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.006, 6, 6), pupilMat);
-      pupil.position.set(ex, 0.032, 0.256);
+      pupil.position.z = 0.022;
 
-      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.046, 10, 8), redHaloMat);
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), redHaloMat);
       halo.name = ex < 0 ? 'redEyeHaloL' : 'redEyeHaloR';
-      halo.position.set(ex, 0.032, 0.238);
+      halo.position.z = 0.006;
 
-      headGroup.add(socket, redIris, eyeCore, pupil, halo);
+      eyeGroup.add(redIris, eyeCore, pupil, halo);
+      headGroup.add(socket, eyeGroup);
     });
 
     // Articulated creepy bony jaw (chatters & widens during chase/jumpscare!)
@@ -1707,16 +1706,25 @@ export class HorrorScene {
 
     g.add(buildArm(-1), buildArm(1));
 
-    // Gaunt ankles & bare dirt-stained feet peeking beneath ragged hem
+    // Two-Bone IK Articulated Gaunt Legs (hip thigh + bending knee shin + bare dirt-stained feet!)
     const buildLeg = (side: -1 | 1) => {
       const legPivot = new THREE.Group();
       legPivot.name = side === -1 ? 'legL' : 'legR';
-      legPivot.position.set(side * 0.15, 0.65, 0);
-      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.034, 0.6, 7), skinMat);
-      shin.position.y = -0.3;
+      legPivot.position.set(side * 0.15, 0.74, 0);
+
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.044, 0.36, 7), skinMat);
+      thigh.position.y = -0.18;
+
+      const shinPivot = new THREE.Group();
+      shinPivot.name = side === -1 ? 'shinL' : 'shinR';
+      shinPivot.position.y = -0.36;
+
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.03, 0.36, 7), skinMat);
+      shin.position.y = -0.18;
       const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.055, 0.24), skinMat);
-      foot.position.set(0, -0.61, 0.07);
-      legPivot.add(shin, foot);
+      foot.position.set(0, -0.36, 0.07);
+      shinPivot.add(shin, foot);
+      legPivot.add(thigh, shinPivot);
       return legPivot;
     };
     g.add(buildLeg(-1), buildLeg(1));
@@ -1730,7 +1738,7 @@ export class HorrorScene {
     root.add(g);
 
     // ---- 2. HUMAN MIMIC DISGUISE (looks identical to a survivor teammate!) ----
-    const humanMimic = buildRoleSurvivorRig('support');
+    const humanMimic = buildRoleSurvivorRig('support', this.isMobileGpu);
     humanMimic.name = 'humanMimic';
     humanMimic.visible = false;
     root.add(humanMimic);
@@ -1805,9 +1813,13 @@ export class HorrorScene {
       armL: g.getObjectByName('armL'),
       armR: g.getObjectByName('armR'),
       legL: g.getObjectByName('legL'),
+      shinL: g.getObjectByName('shinL'),
       legR: g.getObjectByName('legR'),
+      shinR: g.getObjectByName('shinR'),
       head: g.getObjectByName('headGroup'),
       jaw: g.getObjectByName('jaw'),
+      eyeL: g.getObjectByName('redEyeL'),
+      eyeR: g.getObjectByName('redEyeR'),
       haloL: g.getObjectByName('redEyeHaloL'),
       haloR: g.getObjectByName('redEyeHaloR'),
     };
@@ -1819,7 +1831,7 @@ export class HorrorScene {
     group: THREE.Group;
     silhouette: THREE.Group;
   } {
-    const group = buildRoleSurvivorRig(role);
+    const group = buildRoleSurvivorRig(role, this.isMobileGpu);
     const silhouette = buildSilhouetteOverlay(getRoleHexColor(role), 1.0, false);
     group.add(silhouette);
     return { group, silhouette };
@@ -1843,7 +1855,7 @@ export class HorrorScene {
       if (this.localPlayerRole !== local.role) {
         if (this.localPlayerMesh) this.worldGroup.remove(this.localPlayerMesh);
         this.localPlayerRole = local.role;
-        this.localPlayerMesh = buildRoleSurvivorRig(local.role);
+        this.localPlayerMesh = buildRoleSurvivorRig(local.role, this.isMobileGpu);
         this.localPlayerMesh.position.set(this.pos.x, 0, this.pos.z);
         this.worldGroup.add(this.localPlayerMesh);
       }
@@ -1865,6 +1877,7 @@ export class HorrorScene {
         (local.status === 'chaired' || (local.status === 'eliminated' && !state.endedByTimeout));
       if (caughtNow) {
         this.jumpscareTimer = 2.9;
+        if (this.entitySilhouette) this.entitySilhouette.visible = false;
         this.catchChairPos.set(local.x, 0, local.z);
         // Find the clearest open walkable direction from the chair so walls/chair NEVER block the Entity's face!
         let bestAng = this.yaw;
@@ -2024,6 +2037,7 @@ export class HorrorScene {
   public triggerTimeoutJumpscare(): void {
     if (this.timeoutJumpscareTimer > 0) return;
     this.timeoutJumpscareTimer = 3.4;
+    if (this.entitySilhouette) this.entitySilhouette.visible = false;
     soundEngine.playJumpscare();
   }
 
@@ -2249,7 +2263,12 @@ export class HorrorScene {
     const disposedMats = new Set<THREE.Material>();
     this.worldGroup.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
-      if (mesh.geometry && !sharedGeos.has(mesh.geometry) && !disposedGeos.has(mesh.geometry)) {
+      if (
+        mesh.geometry &&
+        !mesh.geometry.userData?.cachedGeo &&
+        !sharedGeos.has(mesh.geometry) &&
+        !disposedGeos.has(mesh.geometry)
+      ) {
         disposedGeos.add(mesh.geometry);
         mesh.geometry.dispose();
       }
@@ -2283,6 +2302,7 @@ export class HorrorScene {
     this.localPlayerMesh = null;
     this.localPlayerRole = null;
     this.entitySilhouette = null;
+    this.lastEntityOccluded = true;
     for (const s of this.vfxPool) {
       s.active = false;
       s.group.visible = false;
@@ -2400,6 +2420,16 @@ export class HorrorScene {
   };
 
   private updateEffects(t: number, dt: number): void {
+    // Drive GPU procedural GLSL shaders (rippling Entity mourning gown + living horror facial micro-quiver!)
+    horrorShaderUniforms.uTime.value = t;
+    const isChasing =
+      this.roomState?.creature.behavior === 'chase' ||
+      this.jumpscareTimer > 0 ||
+      this.timeoutJumpscareTimer > 0;
+    const chaseTarget = isChasing ? 1 : 0;
+    horrorShaderUniforms.uChase.value +=
+      (chaseTarget - horrorShaderUniforms.uChase.value) * Math.min(1, dt * 4);
+
     // Menu subtle camera sway over the dark investigation room
     if (this.menuMode) {
       this.camera.position.x = -0.35 + Math.sin(t * 0.28) * 0.16;
@@ -2825,9 +2855,43 @@ export class HorrorScene {
       const c = this.roomState.creature;
       const mode = this.jumpscareTimer > 0 ? 'none' : c.mimicMode || 'none';
 
-      // Show Entity RED through-wall silhouette ONLY for 3s when someone gets BONKED (c.revealTimer > 0)!
+      // Show Entity RED through-wall silhouette ONLY when far/occluded during the 3s bonk reveal!
+      // NEVER show it when the Entity is near, in clear line-of-sight up close, or when the player is caught/in jumpscare.
       if (this.entitySilhouette) {
-        const showBonkReveal = mode === 'none' && c.revealTimer > 0 && this.jumpscareTimer <= 0;
+        const localPlayer = this.roomState.players.find((p) => p.id === this.localId);
+        const distToLocal = Math.hypot(c.x - this.pos.x, c.z - this.pos.z);
+        const distToCam = Math.hypot(c.x - this.camera.position.x, c.z - this.camera.position.z);
+        const distToEntity = Math.min(distToLocal, distToCam);
+
+        if (nowMs - this.lastLosCheckMs > 100 && this.map) {
+          const refX = localPlayer?.status === 'eliminated' ? this.camera.position.x : this.pos.x;
+          const refZ = localPlayer?.status === 'eliminated' ? this.camera.position.z : this.pos.z;
+          this.lastEntityOccluded = !hasLineOfSight(
+            this.map,
+            refX,
+            refZ,
+            c.x,
+            c.z,
+            this.roomState.doors
+          );
+        }
+
+        const isLocalCaught =
+          this.jumpscareTimer > 0 ||
+          this.timeoutJumpscareTimer > 0 ||
+          this.roomState.phase === 'ended' ||
+          localPlayer?.status === 'chaired' ||
+          localPlayer?.status === 'downed';
+
+        const isNearOrDirectlyVisible =
+          distToEntity < 14.0 || (!this.lastEntityOccluded && distToEntity < 24.0);
+
+        const showBonkReveal =
+          mode === 'none' &&
+          c.revealTimer > 0 &&
+          !isLocalCaught &&
+          !isNearOrDirectlyVisible;
+
         this.entitySilhouette.visible = showBonkReveal;
         if (showBonkReveal) {
           const smat = this.entitySilhouette.userData.mat as THREE.MeshBasicMaterial | undefined;
@@ -2852,9 +2916,13 @@ export class HorrorScene {
         armL?: THREE.Object3D;
         armR?: THREE.Object3D;
         legL?: THREE.Object3D;
+        shinL?: THREE.Object3D;
         legR?: THREE.Object3D;
+        shinR?: THREE.Object3D;
         head?: THREE.Object3D;
         jaw?: THREE.Object3D;
+        eyeL?: THREE.Object3D;
+        eyeR?: THREE.Object3D;
         haloL?: THREE.Object3D;
         haloR?: THREE.Object3D;
       };
@@ -2920,9 +2988,13 @@ export class HorrorScene {
       const armL = parts?.armL;
       const armR = parts?.armR;
       const legL = parts?.legL;
+      const shinL = parts?.shinL;
       const legR = parts?.legR;
+      const shinR = parts?.shinR;
       const head = parts?.head;
       const jaw = parts?.jaw;
+      const eyeL = parts?.eyeL;
+      const eyeR = parts?.eyeR;
 
       // Damped joint targets -> fluid, unsettling motion instead of snapping poses
       const jd = (cur: number, target: number, lambda: number) =>
@@ -2957,9 +3029,17 @@ export class HorrorScene {
         tHeadY = Math.max(-1.1, Math.min(1.1, rel));
       }
 
-      // Pulse the Entity's glowing red eye halos — they flare brighter & wider during chase/lunge!
+      // Pulse glowing red eye halos + eerie sporadic blink / predatory glare squint!
       const haloL = parts?.haloL;
       const haloR = parts?.haloR;
+      if (eyeL && eyeR) {
+        cud.blinkT = (cud.blinkT ?? 2.8) - dt;
+        if (cud.blinkT <= 0) cud.blinkT = 2.6 + Math.random() * 4.2;
+        const blinking = cud.blinkT < 0.11;
+        const eyeScaleY = blinking ? 0.14 : c.behavior === 'chase' ? 1.18 : 0.92;
+        eyeL.scale.y = jd(eyeL.scale.y, eyeScaleY, 26);
+        eyeR.scale.y = jd(eyeR.scale.y, eyeScaleY, 26);
+      }
       if (haloL && haloR) {
         const eyeFlare =
           c.behavior === 'chase' || this.bonkSwingTimer > 0
@@ -3061,9 +3141,27 @@ export class HorrorScene {
       }
       if (jaw) jaw.rotation.x = jd(jaw.rotation.x, tJaw, 12);
       if (legL && legR) {
-        const stride = cMoving ? (c.behavior === 'chase' ? 0.62 : 0.4) : 0;
-        legL.rotation.x = jd(legL.rotation.x, -swing * stride, 14);
-        legR.rotation.x = jd(legR.rotation.x, swing * stride, 14);
+        // Two-Bone Analytical IK for grounded old-woman limping gait (real knee articulation, zero foot sliding!)
+        const hipH = 0.72 + (this.creatureMesh.position.y || 0);
+        if (cMoving) {
+          const strideHalf = c.behavior === 'chase' ? 0.34 : 0.22;
+          const liftL = c.behavior === 'chase' ? 0.17 : 0.11;
+          const liftR = c.behavior === 'chase' ? 0.12 : 0.07; // Asymmetric old-hag limp drag!
+          const fL = computeGroundedFootTarget(cud.gait ?? 0, strideHalf, liftL);
+          const fR = computeGroundedFootTarget((cud.gait ?? 0) + Math.PI, strideHalf, liftR);
+          const ikL = solveSagittalLegIK(fL.forward, Math.max(0.32, hipH - fL.lift), 0.36, 0.38, 1);
+          const ikR = solveSagittalLegIK(fR.forward, Math.max(0.32, hipH - fR.lift), 0.36, 0.38, 1);
+          legL.rotation.x = jd(legL.rotation.x, ikL.hipPitch, 16);
+          if (shinL) shinL.rotation.x = jd(shinL.rotation.x, ikL.kneePitch, 16);
+          legR.rotation.x = jd(legR.rotation.x, ikR.hipPitch, 16);
+          if (shinR) shinR.rotation.x = jd(shinR.rotation.x, ikR.kneePitch, 16);
+        } else {
+          const ikIdle = solveSagittalLegIK(0.02, hipH, 0.36, 0.38, 1);
+          legL.rotation.x = jd(legL.rotation.x, ikIdle.hipPitch, 10);
+          if (shinL) shinL.rotation.x = jd(shinL.rotation.x, ikIdle.kneePitch, 10);
+          legR.rotation.x = jd(legR.rotation.x, ikIdle.hipPitch, 10);
+          if (shinR) shinR.rotation.x = jd(shinR.rotation.x, ikIdle.kneePitch, 10);
+        }
       }
     }
 
@@ -3175,6 +3273,7 @@ export class HorrorScene {
       this.flashlight.intensity = 0;
       if (this.chairFocusLight) this.chairFocusLight.intensity = 0;
       if (this.localPlayerMesh) this.localPlayerMesh.visible = false;
+      if (this.entitySilhouette) this.entitySilhouette.visible = false;
 
       const cx = this.pos.x;
       const cz = this.pos.z;
@@ -3326,6 +3425,7 @@ export class HorrorScene {
         } else {
           // ---- PHASE 2 (1.5s -> 2.9s): CARRY & TIE TO BLOOD CHAIR WITH ROPES ----
           const tiePct = (elapsed - 1.5) / 1.4;
+          if (this.entitySilhouette) this.entitySilhouette.visible = false;
           if (this.localPlayerMesh) {
             this.localPlayerMesh.visible = true;
             this.localPlayerMesh.position.set(cx, 0.25, cz);

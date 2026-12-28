@@ -3,6 +3,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { SurvivorRole } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
 import { createCoatFabricTexture, createSurvivorFaceTexture } from './ProceduralTextures';
+import { getSculptedSurvivorHeadGeo, getSculptedSurvivorTorsoGeo } from './SdfSculpt';
+import { computeGroundedFootTarget, solveSagittalLegIK } from './TwoBoneIK';
+import { enhanceSurvivorClothMaterial } from './HorrorShaders';
 
 const gltfLoader = new GLTFLoader();
 
@@ -148,7 +151,7 @@ const ROLE_PALETTES: Record<SurvivorRole, RolePalette> = {
  * Identity V-inspired multi-joint sculpted survivor rig with unmistakable role appearance,
  * volumetric flashlight cone, and smooth articulated elbows/knees/torso/cape.
  */
-export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
+export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THREE.Group {
   const root = new THREE.Group();
   root.userData.role = role;
   root.userData.animPhase = Math.random() * Math.PI * 2;
@@ -156,10 +159,12 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
   const pal = ROLE_PALETTES[role];
   const isGirl = pal.variant === 'girl';
 
-  const coatMat = new THREE.MeshStandardMaterial({
-    map: createCoatFabricTexture(pal.coat, pal.accent),
-    roughness: 0.78,
-  });
+  const coatMat = enhanceSurvivorClothMaterial(
+    new THREE.MeshStandardMaterial({
+      map: createCoatFabricTexture(pal.coat, pal.accent),
+      roughness: 0.8,
+    })
+  );
   const accentMat = new THREE.MeshStandardMaterial({ color: pal.accent, roughness: 0.62 });
   // Non-emissive role trim material (no glowing lights on the character — only the handheld flashlight shines!)
   const glowAccentMat = new THREE.MeshStandardMaterial({
@@ -237,9 +242,9 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
   torsoGroup.position.y = 0.78;
   bodyPivot.add(torsoGroup);
 
-  const torso = new THREE.Mesh(createSculptedCoatGeometry(), coatMat);
-  torso.scale.set(1.04, 1.0, 0.76);
-  torso.position.y = -0.02;
+  // Organic SDF-sculpted Coat Torso (Surface Nets sculpted shoulders, chest taper & waist!)
+  const torso = new THREE.Mesh(getSculptedSurvivorTorsoGeo(isMobile), coatMat);
+  torso.position.y = 0.02;
   torso.castShadow = true;
   torsoGroup.add(torso);
 
@@ -357,26 +362,13 @@ export function buildRoleSurvivorRig(role: SurvivorRole): THREE.Group {
   headGroup.position.set(0, 0.62, 0);
   torsoGroup.add(headGroup);
 
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.066, 0.13, 12), skinMat);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.066, 0.13, 10), skinMat);
   neck.position.y = 0.02;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.185, 24, 20), faceMat);
-  head.scale.set(0.92, 1.07, 0.96);
+  // Organic SDF-sculpted Head (single smooth Surface Nets mesh with jawline, chin, cheekbones, nose, brow & ears!)
+  const head = new THREE.Mesh(getSculptedSurvivorHeadGeo(isMobile), faceMat);
   head.position.y = 0.19;
-  head.rotation.y = Math.PI / 2;
 
-  // Sculpted 3D nose bridge & tip + left/right ears (catches lighting realistically!)
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.054, 7), skinMat);
-  nose.rotation.x = -Math.PI * 0.46;
-  nose.position.set(0, 0.172, -0.176);
-
-  const earGeo = new THREE.SphereGeometry(0.032, 8, 8);
-  const earL = new THREE.Mesh(earGeo, skinMat);
-  earL.scale.set(0.55, 1.15, 0.85);
-  earL.position.set(-0.168, 0.185, 0.01);
-  const earR = earL.clone();
-  earR.position.x = 0.168;
-
-  headGroup.add(neck, head, nose, earL, earR);
+  headGroup.add(neck, head);
 
   // Layered Sculpted Hair Crown + Side Locks Framing Face + Role-Distinct Hairstyles
   const hairCrown = new THREE.Mesh(new THREE.SphereGeometry(0.196, 18, 14), hairMat);
@@ -990,19 +982,31 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
       headPitchOverride = 0.12;
     }
 
-    legLPitch = sinP * strideAmp;
-    legRPitch = -sinP * strideAmp;
-    // Realistic knee bend when leg swings backward/upward!
-    shinLPitch = p.isCrouching
-      ? -0.78 - Math.max(0, -cosP) * 0.35
-      : moving
-      ? -Math.max(0, -cosP) * (p.isRunning ? 0.92 : 0.48)
-      : 0;
-    shinRPitch = p.isCrouching
-      ? -0.78 - Math.max(0, cosP) * 0.35
-      : moving
-      ? -Math.max(0, cosP) * (p.isRunning ? 0.92 : 0.48)
-      : 0;
+    // Analytical Two-Bone Inverse Kinematics (grounded foot planting + natural knee flexion across all gaits!)
+    const thighLen = 0.36;
+    const shinLen = 0.39;
+    const hipHeight = Math.max(0.42, 0.76 + bodyY);
+    if (moving) {
+      const strideHalf = p.isCrouching ? 0.21 : adrenalineRun ? 0.42 : p.isRunning ? 0.35 : 0.24;
+      const stepLift = p.isCrouching ? 0.09 : adrenalineRun ? 0.22 : p.isRunning ? 0.18 : 0.11;
+      const footL = computeGroundedFootTarget(ph, strideHalf, stepLift);
+      const footR = computeGroundedFootTarget(ph + Math.PI, strideHalf, stepLift);
+      const ikL = solveSagittalLegIK(footL.forward, Math.max(0.28, hipHeight - footL.lift), thighLen, shinLen, -1);
+      const ikR = solveSagittalLegIK(footR.forward, Math.max(0.28, hipHeight - footR.lift), thighLen, shinLen, -1);
+      legLPitch = ikL.hipPitch;
+      shinLPitch = ikL.kneePitch;
+      legRPitch = ikR.hipPitch;
+      shinRPitch = ikR.kneePitch;
+    } else {
+      // Planted idle / crouched stance solved via IK so boots sit flat on the floor!
+      const idleShift = Math.sin(p.time * 0.8) * 0.025;
+      const ikL = solveSagittalLegIK(0.03 + idleShift, hipHeight, thighLen, shinLen, -1);
+      const ikR = solveSagittalLegIK(-0.03 - idleShift, hipHeight, thighLen, shinLen, -1);
+      legLPitch = ikL.hipPitch;
+      shinLPitch = ikL.kneePitch;
+      legRPitch = ikR.hipPitch;
+      shinRPitch = ikR.kneePitch;
+    }
 
     if (p.isInjured) {
       // Left arm clutches side while injured
