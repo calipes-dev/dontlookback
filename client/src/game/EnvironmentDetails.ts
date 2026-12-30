@@ -677,7 +677,7 @@ export function populateEnvironmentDetails(
 
   // Dedicated True Outdoor Moonlit Amusement Park (ZERO indoor walls/clutter!)
   if (theme === 'amusement_park') {
-    parkAnims = buildOutdoorAmusementPark(worldGroup, map);
+    parkAnims = buildOutdoorAmusementPark(worldGroup, map, isMobile);
   } else {
     // Theme-specific overhead fixtures (thinned on mobile to keep draw calls ultra-low!)
     const lightStride = isMobile ? 4 : 2;

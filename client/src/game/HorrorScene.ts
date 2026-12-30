@@ -84,6 +84,7 @@ interface SceneCallbacks {
   onFlashlightChange: (on: boolean) => void;
   onPointerLockChange: (locked: boolean) => void;
   onVitalsChange?: (vitals: PlayerVitals) => void;
+  onFpsChange?: (fps: number) => void;
   onSpectateTargetChange?: (label: string | null) => void;
 }
 
@@ -318,6 +319,11 @@ export class HorrorScene {
   private stamina = 100;
   private isExhausted = false;
   private lastVitalsEmit = 0;
+  private lastVitalsKey = '';
+  private lastWaterReflMs = 0;
+  private fpsFrames = 0;
+  private fpsLastSampleMs = performance.now();
+  private lastEmittedFps = -1;
   private isPointerLocked = false;
   private localId: string | null = null;
   private roomState: RoomStatePayload | null = null;
@@ -352,11 +358,11 @@ export class HorrorScene {
     );
     this.scene.add(this.camera);
 
-    // Prefer crisp highp + MSAA (modern mobile tile-based GPUs handle MSAA cleanly), with safe fallback for older GPUs
+    // Crisp MSAA on Desktop; disable heavy 4x MSAA on mobile tile GPUs for a major FPS boost!
     try {
       this.renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        precision: 'highp',
+        antialias: !this.isMobileGpu,
+        precision: this.isMobileGpu ? 'mediump' : 'highp',
         powerPreference: 'high-performance',
       });
     } catch {
@@ -451,38 +457,40 @@ export class HorrorScene {
 
     if (this.isMobileGpu) {
       if (quality === 'low') {
-        targetRatio = Math.min(dpr, 0.8);
+        targetRatio = Math.min(dpr, 0.68);
         aniso = 1;
       } else if (quality === 'medium') {
-        targetRatio = Math.min(dpr, 1.05);
+        targetRatio = Math.min(dpr, 0.85);
         aniso = Math.min(2, maxAniso);
       } else if (quality === 'high') {
-        targetRatio = Math.min(dpr, 1.5);
-        aniso = Math.min(4, maxAniso);
+        targetRatio = Math.min(dpr, 1.05);
+        aniso = Math.min(2, maxAniso);
       } else {
-        // Ultra on Mobile / iPad: crisp Retina sharpness (1.65x DPR) + lightweight 512px shadows (smooth 60 FPS!)
-        targetRatio = Math.min(dpr, 1.65);
+        targetRatio = Math.min(dpr, 1.25);
         enableShadows = true;
         shadowSize = 512;
         aniso = Math.min(4, maxAniso);
       }
     } else {
       if (quality === 'low') {
-        targetRatio = Math.min(dpr, 0.85);
+        targetRatio = Math.min(dpr, 0.78);
         aniso = 1;
       } else if (quality === 'medium') {
-        targetRatio = Math.min(dpr, 1.0);
+        targetRatio = Math.min(dpr, 0.95);
         aniso = Math.min(2, maxAniso);
       } else if (quality === 'high') {
-        targetRatio = Math.min(dpr, 1.35);
+        targetRatio = Math.min(dpr, 1.1);
         aniso = Math.min(4, maxAniso);
       } else {
-        targetRatio = Math.min(dpr, 2.0);
+        targetRatio = Math.min(dpr, 1.5);
         enableShadows = true;
         shadowSize = 1024;
-        aniso = Math.min(8, maxAniso);
+        aniso = Math.min(4, maxAniso);
       }
     }
+
+    // Fast-path water reflection shaders on mobile & low quality for higher FPS!
+    horrorShaderUniforms.uDetail.value = this.isMobileGpu || quality === 'low' ? 0 : 1;
 
     this.renderer.setPixelRatio(targetRatio);
     this.renderer.setSize(
@@ -1044,7 +1052,10 @@ export class HorrorScene {
 
       // Subdivided Animated Flowing River Shader Mesh (GPU vertex waves, center current, bank foam & character reflections!)
       const riverMat = createFlowingRiverMaterial();
-      const riverMesh = new THREE.Mesh(new THREE.PlaneGeometry(riverSpan, riverWidth, 64, 16), riverMat);
+      const riverMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(riverSpan, riverWidth, this.isMobileGpu ? 32 : 64, this.isMobileGpu ? 10 : 16),
+        riverMat
+      );
       riverMesh.rotation.x = -Math.PI / 2;
       riverMesh.position.set(0, 0.24, 0);
       this.worldGroup.add(riverMesh);
@@ -1993,6 +2004,69 @@ export class HorrorScene {
     this.flashlightOn = true;
     this.flashlight.intensity = 10.5;
     this.callbacks.onFlashlightChange(true);
+    this.freezeStaticWorldMatrices();
+  }
+
+  /** Freezes matrixAutoUpdate on all static world walls/floors/props/trees so Three.js skips hundreds of matrix rebuilds/frame! */
+  private freezeStaticWorldMatrices(): void {
+    const dynamicRoots = new Set<THREE.Object3D>();
+    const addDyn = (obj?: THREE.Object3D | null) => {
+      if (!obj) return;
+      dynamicRoots.add(obj);
+      obj.traverse((child) => dynamicRoots.add(child));
+    };
+
+    addDyn(this.localPlayerMesh);
+    addDyn(this.creatureMesh);
+    addDyn(this.scoutMesh);
+    addDyn(this.scoutShadowMesh);
+    addDyn(this.particles);
+    for (const d of this.doorMeshes.values()) {
+      addDyn(d.pivot);
+      for (const pad of d.numpads) addDyn(pad.activeKey);
+    }
+    for (const h of this.hidingSpotMeshes.values()) {
+      addDyn(h.doorL);
+      addDyn(h.doorR);
+    }
+    for (const sh of this.shrineMeshes.values()) {
+      addDyn(sh.crystal);
+      addDyn(sh.ring);
+      addDyn(sh.outerRing);
+      for (const pad of sh.numpads) addDyn(pad.activeKey);
+    }
+    for (const g of this.exitGateMeshes.values()) {
+      addDyn(g.doorL);
+      addDyn(g.doorR);
+      addDyn(g.numpad.activeKey);
+    }
+    for (const pl of this.palletMeshes.values()) {
+      addDyn(pl.group);
+    }
+    for (const ch of this.chairMeshes.values()) {
+      addDyn(ch.ropes);
+    }
+    for (const tr of this.trapMeshes.values()) {
+      addDyn(tr.jawL);
+      addDyn(tr.jawR);
+    }
+    for (const cs of this.chestMeshes.values()) {
+      addDyn(cs.lid);
+    }
+    if (this.hatchMesh) addDyn(this.hatchMesh.group);
+    for (const f of this.ceilingFans) addDyn(f);
+    if (this.parkAnims) {
+      addDyn(this.parkAnims.ferrisWheel);
+      addDyn(this.parkAnims.carouselRoof);
+      addDyn(this.parkAnims.coasterCart);
+    }
+    for (const cr of this.critters) addDyn(cr.mesh);
+
+    this.worldGroup.updateMatrixWorld(true);
+    this.worldGroup.traverse((obj) => {
+      if (obj === this.worldGroup || dynamicRoots.has(obj)) return;
+      obj.matrixAutoUpdate = false;
+    });
   }
 
   private buildCreatureMesh(): THREE.Group {
@@ -3065,21 +3139,19 @@ export class HorrorScene {
     return 0;
   }
 
-  private updateWaterReflectionUniforms(): void {
+  private updateWaterReflectionUniforms(nowMs: number): void {
+    // Skip reflection uniform updates completely on mobile/low quality (uDetail === 0) and throttle to 30Hz!
+    if (horrorShaderUniforms.uDetail.value < 0.5) return;
+    if (nowMs - this.lastWaterReflMs < 33) return;
+    this.lastWaterReflMs = nowMs;
+
     horrorShaderUniforms.uWaterCamPos.value.copy(this.camera.position);
     const slotsPos = horrorShaderUniforms.uReflPos.value;
     const slotsCol = horrorShaderUniforms.uReflColor.value;
     let idx = 0;
 
-    const roleCoatRgb = (role: PlayerState['role']): [number, number, number] => {
-      if (role === 'healer') return [0.85, 0.9, 0.88];
-      if (role === 'decoder') return [0.16, 0.32, 0.52];
-      if (role === 'rescuer') return [0.58, 0.18, 0.2];
-      return [0.46, 0.24, 0.58];
-    };
-
     if (!this.menuMode && this.roomState) {
-      // Slot 0..3: active visible survivors (local + teammates)
+      // Slot 0..3: active visible survivors (local + teammates) — zero array allocations!
       for (const p of this.roomState.players) {
         if (idx >= 4) break;
         if (p.status !== 'alive' && p.status !== 'downed') continue;
@@ -3098,8 +3170,10 @@ export class HorrorScene {
         }
         const yOff = p.isCrouching ? -0.25 : p.status === 'downed' ? -0.95 : 0;
         slotsPos[idx].set(rx, yOff, rz, 1.0);
-        const [r, g, b] = roleCoatRgb(p.role);
-        slotsCol[idx].set(r, g, b);
+        if (p.role === 'healer') slotsCol[idx].set(0.85, 0.9, 0.88);
+        else if (p.role === 'decoder') slotsCol[idx].set(0.16, 0.32, 0.52);
+        else if (p.role === 'rescuer') slotsCol[idx].set(0.58, 0.18, 0.2);
+        else slotsCol[idx].set(0.46, 0.24, 0.58);
         idx++;
       }
 
@@ -3505,7 +3579,20 @@ export class HorrorScene {
     const dt = Math.min(0.05, (now - this.lastFrameTime) / 1000);
     this.lastFrameTime = now;
 
-    this.updateEffects(now / 1000, dt);
+    // Lightweight 2Hz FPS telemetry (zero allocation, only notifies HUD when integer FPS changes!)
+    this.fpsFrames++;
+    const fpsElapsed = now - this.fpsLastSampleMs;
+    if (fpsElapsed >= 500) {
+      const fps = Math.max(1, Math.min(240, Math.round((this.fpsFrames * 1000) / fpsElapsed)));
+      this.fpsFrames = 0;
+      this.fpsLastSampleMs = now;
+      if (fps !== this.lastEmittedFps) {
+        this.lastEmittedFps = fps;
+        this.callbacks.onFpsChange?.(fps);
+      }
+    }
+
+    this.updateEffects(now / 1000, dt, now);
 
     if (!this.menuMode && this.map && this.roomState) {
       this.updateGameplay(dt, now);
@@ -3514,7 +3601,7 @@ export class HorrorScene {
     this.renderer.render(this.scene, this.camera);
   };
 
-  private updateEffects(t: number, dt: number): void {
+  private updateEffects(t: number, dt: number, nowMs: number): void {
     // Drive GPU procedural GLSL shaders (rippling Entity mourning gown + living horror facial micro-quiver!)
     horrorShaderUniforms.uTime.value = t;
     const isChasing =
@@ -3524,7 +3611,7 @@ export class HorrorScene {
     const chaseTarget = isChasing ? 1 : 0;
     horrorShaderUniforms.uChase.value +=
       (chaseTarget - horrorShaderUniforms.uChase.value) * Math.min(1, dt * 4);
-    this.updateWaterReflectionUniforms();
+    this.updateWaterReflectionUniforms(nowMs);
     this.updateElectricShockBolts(dt, t);
 
     // Menu subtle camera sway over the dark investigation room
@@ -3558,7 +3645,6 @@ export class HorrorScene {
 
     // Dynamic pooled room lights: update nearest active ceiling bulbs at ~4Hz (eliminates 60x/sec array allocation & sort!)
     const outage = this.roomState?.powerOutage ?? false;
-    const nowMs = t * 1000;
     if (nowMs - this.lastLightSortMs > 220) {
       this.lastLightSortMs = nowMs;
       const activeNear: { cl: HorrorScene['ceilingLights'][number]; d2: number; flick: number }[] = [];
@@ -3698,26 +3784,47 @@ export class HorrorScene {
   private updateGameplay(dt: number, nowMs: number): void {
     if (!this.map || !this.roomState) return;
 
+    // Pre-scan active channeling flags ONCE per frame (eliminates ~40 per-frame closure scans across doors/shrines/gates!)
+    let anyDoorTyping = false;
+    let anyShrineTyping = false;
+    let anyGateTyping = false;
+    for (const pl of this.roomState.players) {
+      if (pl.status !== 'alive' || !pl.actionLabel) continue;
+      if (pl.actionLabel === 'Opening Door' || pl.actionLabel === 'Closing Door') anyDoorTyping = true;
+      else if (pl.actionLabel === 'Cleansing Shrine') anyShrineTyping = true;
+      else if (pl.actionLabel.startsWith('Unlocking')) anyGateTyping = true;
+    }
+
     // Animate hinged doors & lever handles smoothly
+    const tKey = Math.floor(nowMs / 105);
     for (const d of this.roomState.doors) {
       const entry = this.doorMeshes.get(d.id);
       if (!entry) continue;
       const target = d.isOpen ? 1 : 0;
       const prev = entry.anim;
-      entry.anim += (target - entry.anim) * Math.min(1, dt * 8.5);
-      entry.pivot.rotation.y = entry.anim * (Math.PI * 0.48);
-      const isMoving = Math.abs(target - prev) > 0.03;
-      entry.handle.rotation.z = isMoving ? -0.45 : 0;
+      if (Math.abs(target - prev) > 0.001) {
+        entry.anim += (target - entry.anim) * Math.min(1, dt * 8.5);
+        entry.pivot.rotation.y = entry.anim * (Math.PI * 0.48);
+        entry.handle.rotation.z = Math.abs(target - prev) > 0.03 ? -0.45 : 0;
+      } else if (entry.handle.rotation.z !== 0) {
+        entry.handle.rotation.z = 0;
+      }
 
-      // Animate Door Numpad LEDs & glowing key-presses while a survivor is unlocking/closing this door!
-      const dc = gridToWorld(d.gx, d.gz);
-      const beingTyped = this.roomState.players.some(
-        (pl) =>
-          pl.status === 'alive' &&
-          (pl.actionLabel === 'Opening Door' || pl.actionLabel === 'Closing Door') &&
-          Math.hypot(pl.x - dc.x, pl.z - dc.z) < 3.2
-      );
-      const tKey = Math.floor(nowMs / 105);
+      // Animate Door Numpad LEDs & glowing key-presses ONLY when someone is actually typing or door state changed!
+      let beingTyped = false;
+      if (anyDoorTyping) {
+        const dc = gridToWorld(d.gx, d.gz);
+        for (const pl of this.roomState.players) {
+          if (
+            pl.status === 'alive' &&
+            (pl.actionLabel === 'Opening Door' || pl.actionLabel === 'Closing Door') &&
+            Math.hypot(pl.x - dc.x, pl.z - dc.z) < 3.2
+          ) {
+            beingTyped = true;
+            break;
+          }
+        }
+      }
       for (const pad of entry.numpads) {
         if (beingTyped) {
           pad.screenMat.color.setHex(0x38bdf8);
@@ -3730,11 +3837,11 @@ export class HorrorScene {
         } else if (d.isOpen) {
           pad.screenMat.color.setHex(0x34d399);
           pad.ledMat.color.setHex(0x34d399);
-          pad.activeKey.visible = false;
+          if (pad.activeKey.visible) pad.activeKey.visible = false;
         } else {
           pad.screenMat.color.setHex(0x991b1b);
           pad.ledMat.color.setHex(0xef4444);
-          pad.activeKey.visible = false;
+          if (pad.activeKey.visible) pad.activeKey.visible = false;
         }
       }
     }
@@ -3759,14 +3866,15 @@ export class HorrorScene {
     for (const sh of this.roomState.shrines) {
       const sm = this.shrineMeshes.get(sh.id);
       if (!sm) continue;
-      const beingDecoded =
-        !sh.completed &&
-        this.roomState.players.some(
-          (pl) =>
-            pl.status === 'alive' &&
-            pl.actionLabel === 'Cleansing Shrine' &&
-            Math.hypot(pl.x - sh.x, pl.z - sh.z) < 3.9
-        );
+      let beingDecoded = false;
+      if (anyShrineTyping && !sh.completed) {
+        for (const pl of this.roomState.players) {
+          if (pl.status === 'alive' && pl.actionLabel === 'Cleansing Shrine' && Math.hypot(pl.x - sh.x, pl.z - sh.z) < 3.9) {
+            beingDecoded = true;
+            break;
+          }
+        }
+      }
       const spin = sh.completed ? 0.9 : beingDecoded ? 5.6 : sh.progress > 0 ? 2.4 + (sh.progress / 100) * 2.4 : 1.5;
       sm.crystal.rotation.y += dt * spin;
       sm.crystal.rotation.x = Math.sin(tSec * (beingDecoded ? 5.2 : 1.8) + sh.x) * 0.22;
@@ -3834,14 +3942,15 @@ export class HorrorScene {
       gm.doorL.position.x = -0.48 - slide + shudder;
       gm.doorR.position.x = 0.48 + slide - shudder;
 
-      const beingUnlocked =
-        !gate.isOpen &&
-        this.roomState.players.some(
-          (pl) =>
-            pl.status === 'alive' &&
-            Boolean(pl.actionLabel?.startsWith('Unlocking')) &&
-            Math.hypot(pl.x - gate.x, pl.z - gate.z) < 4.2
-        );
+      let beingUnlocked = false;
+      if (anyGateTyping && !gate.isOpen) {
+        for (const pl of this.roomState.players) {
+          if (pl.status === 'alive' && pl.actionLabel?.startsWith('Unlocking') && Math.hypot(pl.x - gate.x, pl.z - gate.z) < 4.2) {
+            beingUnlocked = true;
+            break;
+          }
+        }
+      }
       if (gate.isOpen) {
         gm.numpad.screenMat.color.setHex(0x34d399);
         gm.numpad.ledMat.color.setHex(0x34d399);
@@ -3930,11 +4039,13 @@ export class HorrorScene {
       entry.jawR.position.z = 0.18 - entry.anim * 0.14;
     }
 
-    // Update skill cast pose timers
-    for (const [pid, left] of Array.from(this.skillCastTimers.entries())) {
-      const next = left - dt;
-      if (next <= 0) this.skillCastTimers.delete(pid);
-      else this.skillCastTimers.set(pid, next);
+    // Update skill cast pose timers (direct Map iteration -> zero Array.from allocation!)
+    if (this.skillCastTimers.size > 0) {
+      for (const [pid, left] of this.skillCastTimers) {
+        const next = left - dt;
+        if (next <= 0) this.skillCastTimers.delete(pid);
+        else this.skillCastTimers.set(pid, next);
+      }
     }
 
     // Smooth touch-camera interpolation for buttery mobile panning
@@ -4184,11 +4295,18 @@ export class HorrorScene {
       }
       this.entityWasSwimming = entitySwimming;
 
-      const entitySwimPhase = tSec * (c.behavior === 'chase' ? 6.2 : 3.9);
-      if (entitySwimming && cMoving) {
+      // Silky-smooth continuous-phase Entity swimming (ZERO phase teleports when switching chase/patrol or speed!)
+      const targetSwimMove = entitySwimming ? Math.min(1, Math.max(0, (cSpeed - 0.1) / 1.4)) : 0;
+      cud.swimMoveBlend = (cud.swimMoveBlend ?? 0) + (targetSwimMove - (cud.swimMoveBlend ?? 0)) * Math.min(1, 1 - Math.exp(-4.5 * dt));
+      const swimMove = cud.swimMoveBlend;
+      const targetSwimRate = c.behavior === 'chase' ? 5.1 : 2.5 + swimMove * 1.65;
+      cud.swimRate = (cud.swimRate ?? 3.0) + (targetSwimRate - (cud.swimRate ?? 3.0)) * Math.min(1, 1 - Math.exp(-4.0 * dt));
+      cud.swimPhase = (cud.swimPhase ?? 0) + dt * cud.swimRate;
+      const entitySwimPhase = cud.swimPhase;
+      if (entitySwimming && swimMove > 0.25) {
         this.entitySwimSplashTimer -= dt;
         if (this.entitySwimSplashTimer <= 0) {
-          this.entitySwimSplashTimer = c.behavior === 'chase' ? 0.34 : 0.56;
+          this.entitySwimSplashTimer = c.behavior === 'chase' ? 0.36 : 0.58;
           const fwdX = Math.sin(this.creatureMesh.rotation.y) * 0.42;
           const fwdZ = Math.cos(this.creatureMesh.rotation.y) * 0.42;
           this.spawnFractureBurst(
@@ -4200,31 +4318,29 @@ export class HorrorScene {
         }
       }
 
-      // Lurching, uneven old-woman limp on land vs buoyant predatory waterline in river!
+      // Lurching, uneven old-woman limp on land vs silky buoyant predatory waterline in river!
       const limpDip = cMoving ? Math.max(0, Math.sin(cud.gait)) * 0.07 : 0;
       const breathe = Math.sin(tSec * (c.behavior === 'chase' ? 5.5 : 1.6)) * 0.012;
       const landY = mode === 'none' ? Math.abs(Math.cos(cud.gait)) * (cMoving ? 0.04 : 0) - limpDip + breathe : 0;
       const targetCy = entitySwimming
-        ? -0.44 + Math.sin(tSec * (c.behavior === 'chase' ? 4.4 : 2.8)) * 0.045
+        ? -0.44 + Math.sin(entitySwimPhase * 0.65) * 0.042
         : landY;
-      this.creatureMesh.position.y = prevCy + (targetCy - prevCy) * Math.min(1, 1 - Math.exp(-8.5 * dt));
+      this.creatureMesh.position.y = prevCy + (targetCy - prevCy) * Math.min(1, 1 - Math.exp(-(entitySwimming ? 5.5 : 8.5) * dt));
 
       const trueFormLean = trueForm;
       if (trueFormLean && mode === 'none') {
         const targetLean = entitySwimming
-          ? cMoving
-            ? 0.46
-            : 0.28
+          ? 0.24 + swimMove * 0.26
           : c.behavior === 'chase'
           ? 0.26 + Math.min(0.12, cSpeed * 0.02)
           : c.behavior === 'retreat'
           ? -0.12
           : 0.1;
-        trueFormLean.rotation.x += (targetLean - trueFormLean.rotation.x) * Math.min(1, dt * 6);
+        trueFormLean.rotation.x += (targetLean - trueFormLean.rotation.x) * Math.min(1, 1 - Math.exp(-5.5 * dt));
         const targetRoll = entitySwimming
-          ? (cMoving ? Math.sin(entitySwimPhase) * 0.14 : Math.sin(tSec * 1.4) * 0.04) + yawDiff * -0.22
+          ? Math.sin(entitySwimPhase) * (0.045 + swimMove * 0.115) + yawDiff * -0.18
           : (cMoving ? Math.sin(cud.gait) * 0.07 : Math.sin(tSec * 0.7) * 0.025) + yawDiff * -0.25;
-        trueFormLean.rotation.z += (targetRoll - trueFormLean.rotation.z) * Math.min(1, dt * 6);
+        trueFormLean.rotation.z += (targetRoll - trueFormLean.rotation.z) * Math.min(1, 1 - Math.exp(-5.5 * dt));
       }
 
       // Subtle eerie twitch while in disguise
@@ -4325,26 +4441,29 @@ export class HorrorScene {
         tJaw = 0.72;
         armLambda = 16;
       } else if (entitySwimming) {
-        // Predatory swimming surge: sweeping claw strokes propelling her rapidly across the river while red eyes lock on prey!
+        // Silky blended predatory swimming surge (smooth continuous blend from treading scull -> gliding crawl!)
         const sw = Math.sin(entitySwimPhase);
-        const swR = Math.sin(entitySwimPhase + Math.PI * 0.9);
-        if (cMoving) {
-          tArmLX = -1.25 + sw * 0.62;
-          tArmLZ = 0.36 + Math.max(0, Math.cos(entitySwimPhase)) * 0.56;
-          tArmRX = -1.32 + swR * 0.55;
-          tArmRZ = -0.36 - Math.max(0, Math.cos(entitySwimPhase + Math.PI * 0.9)) * 0.52;
-        } else {
-          // Eerie water-treading scull
-          tArmLX = -0.82 + Math.sin(tSec * 2.6) * 0.16;
-          tArmLZ = 0.42 + Math.cos(tSec * 2.6) * 0.18;
-          tArmRX = -0.82 - Math.sin(tSec * 2.6) * 0.16;
-          tArmRZ = -0.42 - Math.cos(tSec * 2.6) * 0.18;
-        }
-        // Keep head cleanly lifted above the waterline staring forward
-        tHeadX = -0.36;
-        tHeadZ = Math.sin(entitySwimPhase * 0.5) * 0.08;
-        tJaw = c.behavior === 'chase' ? 0.5 + Math.abs(Math.sin(tSec * 10)) * 0.22 : 0.2;
-        armLambda = 11;
+        const swR = Math.sin(entitySwimPhase + Math.PI * 0.92);
+        const treadLX = -0.82 + sw * 0.15;
+        const treadLZ = 0.42 + Math.cos(entitySwimPhase) * 0.16;
+        const treadRX = -0.82 - sw * 0.15;
+        const treadRZ = -0.42 - Math.cos(entitySwimPhase) * 0.16;
+
+        const glideLX = -1.24 + sw * 0.58;
+        const glideLZ = 0.36 + Math.max(0, Math.cos(entitySwimPhase)) * 0.52;
+        const glideRX = -1.3 + swR * 0.52;
+        const glideRZ = -0.36 - Math.max(0, Math.cos(entitySwimPhase + Math.PI * 0.92)) * 0.48;
+
+        tArmLX = treadLX + (glideLX - treadLX) * swimMove;
+        tArmLZ = treadLZ + (glideLZ - treadLZ) * swimMove;
+        tArmRX = treadRX + (glideRX - treadRX) * swimMove;
+        tArmRZ = treadRZ + (glideRZ - treadRZ) * swimMove;
+
+        // Keep head cleanly lifted above the waterline staring forward with fluid sway
+        tHeadX = -0.32 - swimMove * 0.06;
+        tHeadZ = Math.sin(entitySwimPhase * 0.5) * 0.075;
+        tJaw = c.behavior === 'chase' ? 0.46 + Math.abs(Math.sin(tSec * 8.5)) * 0.2 : 0.18;
+        armLambda = 7.5;
       } else if (c.behavior === 'break_pallet') {
         // Heavy rhythmic overhead cleaver chops smashing through a dropped wooden pallet!
         const chop = Math.sin(tSec * 12.5);
@@ -4414,14 +4533,15 @@ export class HorrorScene {
       if (jaw) jaw.rotation.x = jd(jaw.rotation.x, tJaw, 12);
       if (legL && legR) {
         if (entitySwimming) {
-          // Underwater propulsion flutter-kick trailing smoothly behind the Entity
-          const kickPh = entitySwimPhase * 1.85;
-          const kL = 0.45 + Math.sin(kickPh) * 0.36;
-          const kR = 0.45 - Math.sin(kickPh) * 0.36;
-          legL.rotation.x = jd(legL.rotation.x, kL, 12);
-          if (shinL) shinL.rotation.x = jd(shinL.rotation.x, 0.32 + Math.max(0, -Math.cos(kickPh)) * 0.42, 12);
-          legR.rotation.x = jd(legR.rotation.x, kR, 12);
-          if (shinR) shinR.rotation.x = jd(shinR.rotation.x, 0.32 + Math.max(0, Math.cos(kickPh)) * 0.42, 12);
+          // Smooth underwater propulsion flutter-kick with natural knee lag
+          const kickPh = entitySwimPhase * 1.75;
+          const amp = 0.18 + swimMove * 0.2;
+          const kL = 0.42 + Math.sin(kickPh) * amp;
+          const kR = 0.42 - Math.sin(kickPh) * amp;
+          legL.rotation.x = jd(legL.rotation.x, kL, 8);
+          if (shinL) shinL.rotation.x = jd(shinL.rotation.x, 0.3 + Math.sin(kickPh - 0.65) * (amp * 0.85), 8);
+          legR.rotation.x = jd(legR.rotation.x, kR, 8);
+          if (shinR) shinR.rotation.x = jd(shinR.rotation.x, 0.3 - Math.sin(kickPh - 0.65) * (amp * 0.85), 8);
         } else {
           // Two-Bone Analytical IK for grounded old-woman limping gait (real knee articulation, zero foot sliding!)
           const hipH = Math.max(0.45, 0.72 + (this.creatureMesh.position.y || 0));
@@ -5427,7 +5547,7 @@ export class HorrorScene {
 
     soundEngine.updateListener(this.pos.x, this.currentEyeHeight, this.pos.z, this.yaw);
 
-    // Emit vitals & terrain surface to HUD (throttled to 4Hz on mobile to prevent unnecessary React re-renders!)
+    // Emit vitals & terrain surface to HUD ONLY when values actually change (prevents redundant React re-renders!)
     const vitalsInterval = this.isMobileGpu ? 240 : 120;
     if (nowMs - this.lastVitalsEmit > vitalsInterval && this.callbacks.onVitalsChange) {
       this.lastVitalsEmit = nowMs;
@@ -5438,15 +5558,21 @@ export class HorrorScene {
           break;
         }
       }
-      this.callbacks.onVitalsChange({
-        battery: Math.round(this.battery),
-        stamina: Math.round(this.stamina),
-        isCrouching,
-        isRunning,
-        isExhausted: this.isExhausted,
-        surface: currentSurface,
-        nearbyHidingSpot,
-      });
+      const bInt = Math.round(this.battery);
+      const sInt = Math.round(this.stamina);
+      const vKey = `${bInt}|${sInt}|${isCrouching ? 1 : 0}|${isRunning ? 1 : 0}|${this.isExhausted ? 1 : 0}|${currentSurface}|${nearbyHidingSpot ?? ''}`;
+      if (vKey !== this.lastVitalsKey) {
+        this.lastVitalsKey = vKey;
+        this.callbacks.onVitalsChange({
+          battery: bInt,
+          stamina: sInt,
+          isCrouching,
+          isRunning,
+          isExhausted: this.isExhausted,
+          surface: currentSurface,
+          nearbyHidingSpot,
+        });
+      }
     }
 
     // Send quantized input at ~17Hz while moving/acting, or ~2.2Hz keepalive when stationary (saves free server quota!)

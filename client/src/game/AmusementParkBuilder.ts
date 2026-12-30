@@ -25,7 +25,8 @@ export interface AmusementParkAnimHandles {
  */
 export function buildOutdoorAmusementPark(
   worldGroup: THREE.Group,
-  map: GeneratedMap
+  map: GeneratedMap,
+  isMobile = false
 ): AmusementParkAnimHandles {
   const rng = createRng(map.seed + 909);
 
@@ -103,7 +104,7 @@ export function buildOutdoorAmusementPark(
   // =========================================================================
   const riverZ = cAt(17, 17).z;
   const riverMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(fenceSpan - 6, CELL_SIZE * 3.05, 64, 16),
+    new THREE.PlaneGeometry(fenceSpan - 6, CELL_SIZE * 3.05, isMobile ? 32 : 64, isMobile ? 10 : 16),
     riverMat
   );
   riverMesh.rotation.x = -Math.PI / 2;

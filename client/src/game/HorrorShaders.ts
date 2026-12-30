@@ -8,6 +8,7 @@ import * as THREE from 'three';
 export interface HorrorShaderUniforms {
   uTime: { value: number };
   uChase: { value: number };
+  uDetail: { value: number }; // 0 = mobile/low fast path, 1 = full water reflection & detail
   uWaterCamPos: { value: THREE.Vector3 };
   uReflPos: { value: THREE.Vector4[] };
   uReflColor: { value: THREE.Vector3[] };
@@ -17,6 +18,7 @@ export interface HorrorShaderUniforms {
 export const horrorShaderUniforms: HorrorShaderUniforms = {
   uTime: { value: 0 },
   uChase: { value: 0 },
+  uDetail: { value: 1 },
   uWaterCamPos: { value: new THREE.Vector3() },
   uReflPos: {
     value: Array.from({ length: 5 }, () => new THREE.Vector4(0, -99, 0, 0)),
@@ -295,6 +297,7 @@ export function enhanceWetSurfaceMaterial(
     shader.uniforms.uTime = horrorShaderUniforms.uTime;
     shader.uniforms.uChase = horrorShaderUniforms.uChase;
     if (isWater) {
+      shader.uniforms.uDetail = horrorShaderUniforms.uDetail;
       shader.uniforms.uWaterCamPos = horrorShaderUniforms.uWaterCamPos;
       shader.uniforms.uReflPos = horrorShaderUniforms.uReflPos;
       shader.uniforms.uReflColor = horrorShaderUniforms.uReflColor;
@@ -326,6 +329,7 @@ export function enhanceWetSurfaceMaterial(
         ${
           isWater
             ? `
+        uniform float uDetail;
         uniform vec3 uWaterCamPos;
         uniform vec4 uReflPos[5];
         uniform vec3 uReflColor[5];`
@@ -334,10 +338,11 @@ export function enhanceWetSurfaceMaterial(
         varying vec3 vWetWorldPos;
         ${AAA_COLOR_SHADE_FN}
         float wetWave(vec2 wp, float t) {
-          // Gentle organic standing-water fluid swell (zero circles or rings!)
-          float w1 = sin(wp.x * 3.1 + wp.y * 1.9 + t * 1.15);
-          float w2 = cos(wp.x * 2.2 - wp.y * 3.6 - t * 0.92);
-          return (w1 * 0.55 + w2 * 0.45) * 0.5 + 0.5;
+          // Silky multi-directional standing-water fluid swell (zero circles or choppy steps!)
+          float w1 = sin(wp.x * 2.4 + wp.y * 1.5 + t * 0.92);
+          float w2 = cos(wp.x * 1.7 - wp.y * 2.7 - t * 0.74);
+          float w3 = sin((wp.x - wp.y) * 3.1 + t * 0.58);
+          return (w1 * 0.45 + w2 * 0.35 + w3 * 0.20) * 0.5 + 0.5;
         }`
       )
       .replace(
@@ -382,13 +387,14 @@ export function enhanceWetSurfaceMaterial(
         ${
           isWater
             ? `
-        // Real-time glassy mirror reflection of nearby Survivors & the Entity when looking near the water!
+        // Real-time glassy mirror reflection of nearby Survivors & the Entity (fast-skipped on mobile/low GPU!)
         vec3 toFrag = vWetWorldPos - uWaterCamPos;
-        float camDist = length(toFrag);
-        if (camDist < 13.0) {
-          float nearFade = smoothstep(13.0, 2.4, camDist);
-          float wx = sin(vWetWorldPos.x * 5.2 + uTime * 1.5) * 0.018;
-          float wz = cos(vWetWorldPos.z * 4.8 - uTime * 1.3) * 0.018;
+        float camDistSq = dot(toFrag, toFrag);
+        if (uDetail > 0.5 && camDistSq < 144.0) {
+          float camDist = sqrt(camDistSq);
+          float nearFade = smoothstep(12.0, 2.2, camDist);
+          float wx = sin(vWetWorldPos.x * 3.8 + uTime * 1.1) * 0.015;
+          float wz = cos(vWetWorldPos.z * 3.5 - uTime * 0.95) * 0.015;
           vec3 waterN = normalize(vec3(wx, 1.0, wz));
           vec3 reflRay = reflect(toFrag / max(0.001, camDist), waterN);
           float rXZLen = length(reflRay.xz);
@@ -449,7 +455,7 @@ export function enhanceWetSurfaceMaterial(
         #include <opaque_fragment>`
       );
   };
-  mat.customProgramCacheKey = () => `dlb_wet_${kind}_v3`;
+  mat.customProgramCacheKey = () => `dlb_wet_${kind}_v4`;
   return mat;
 }
 
@@ -556,6 +562,8 @@ export function enhanceArchitectureMaterial(
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
+        // Compute procedural splat mask ONCE and reuse in roughnessmap_fragment (cuts floor/wall shader ALU in half!)
+        float archSharedMask = archSplatMask(${isWall ? 'vec2(vArchWorldPos.x + vArchWorldPos.z, vArchWorldPos.y * 0.65)' : 'vArchWorldPos.xz'});
         ${
           isWall
             ? `
@@ -563,16 +571,15 @@ export function enhanceArchitectureMaterial(
         float baseDamp = 1.0 - smoothstep(0.0, 0.92, vArchWorldPos.y);
         float topAO = smoothstep(2.75, 3.5, vArchWorldPos.y);
         // Layer 2: Organic grime / water-stain vertical drip mask
-        float grimeMask = archSplatMask(vec2(vArchWorldPos.x + vArchWorldPos.z, vArchWorldPos.y * 0.65));
-        float dripStreak = smoothstep(0.68, 0.95, sin((vArchWorldPos.x + vArchWorldPos.z) * 2.4 + grimeMask * 2.2) * 0.5 + 0.5);
-        diffuseColor.rgb *= (1.0 - baseDamp * (0.30 + grimeMask * 0.18)) * (1.0 - topAO * 0.28);
+        float dripStreak = smoothstep(0.68, 0.95, sin((vArchWorldPos.x + vArchWorldPos.z) * 2.4 + archSharedMask * 2.2) * 0.5 + 0.5);
+        diffuseColor.rgb *= (1.0 - baseDamp * (0.30 + archSharedMask * 0.18)) * (1.0 - topAO * 0.28);
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.68, 0.72, 0.66), dripStreak * 0.24);`
             : `
         // Layer 2: Organic grime/wear splat mask + Layer 3: Coherent wet sheen reflection mask
-        float dampMask = smoothstep(0.46, 0.84, archSplatMask(vArchWorldPos.xz));
-        float grimeMask = smoothstep(0.55, 0.92, archSplatMask(vArchWorldPos.xz * 1.9 + vec2(4.2, -3.1)));
+        float dampMask = smoothstep(0.46, 0.84, archSharedMask);
+        float grimeMask = smoothstep(0.62, 0.92, archSharedMask);
         diffuseColor.rgb *= mix(1.0, 0.68, dampMask * 0.62);
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.76, 0.74, 0.70), grimeMask * 0.32);`
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.76, 0.74, 0.70), grimeMask * 0.28);`
         }`
       )
       .replace(
@@ -582,15 +589,12 @@ export function enhanceArchitectureMaterial(
           isWall
             ? `
         float wallWetMask = (1.0 - smoothstep(0.0, 0.78, vArchWorldPos.y));
-        float wallGrime = archSplatMask(vec2(vArchWorldPos.x + vArchWorldPos.z, vArchWorldPos.y));
         roughnessFactor = mix(roughnessFactor, 0.36, wallWetMask * 0.52);
-        roughnessFactor = mix(roughnessFactor, 0.96, wallGrime * 0.25);`
+        roughnessFactor = mix(roughnessFactor, 0.96, archSharedMask * 0.25);`
             : `
         // Wet floor reflection mask drops roughness down to 0.18 so PMREM IBL & flashlight gleam realistically!
-        float floorWetMask = smoothstep(0.46, 0.84, archSplatMask(vArchWorldPos.xz));
-        float floorDustMask = smoothstep(0.60, 0.92, archSplatMask(vArchWorldPos.xz * 2.1 + vec2(7.3, 1.9)));
-        roughnessFactor = mix(roughnessFactor, 0.95, floorDustMask * 0.3);
-        roughnessFactor = mix(roughnessFactor, 0.18, floorWetMask * 0.82);`
+        float floorWetMask = smoothstep(0.46, 0.84, archSharedMask);
+        roughnessFactor = mix(roughnessFactor, 0.18, floorWetMask * 0.80);`
         }`
       )
       .replace(
@@ -599,7 +603,7 @@ export function enhanceArchitectureMaterial(
         #include <opaque_fragment>`
       );
   };
-  mat.customProgramCacheKey = () => `dlb_arch_${kind}_v2`;
+  mat.customProgramCacheKey = () => `dlb_arch_${kind}_v3`;
   return mat;
 }
 
@@ -698,6 +702,7 @@ export function createFlowingRiverMaterial(): THREE.MeshStandardMaterial {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = horrorShaderUniforms.uTime;
     shader.uniforms.uChase = horrorShaderUniforms.uChase;
+    shader.uniforms.uDetail = horrorShaderUniforms.uDetail;
     shader.uniforms.uWaterCamPos = horrorShaderUniforms.uWaterCamPos;
     shader.uniforms.uReflPos = horrorShaderUniforms.uReflPos;
     shader.uniforms.uReflColor = horrorShaderUniforms.uReflColor;
@@ -708,18 +713,36 @@ export function createFlowingRiverMaterial(): THREE.MeshStandardMaterial {
         `#include <common>
         uniform float uTime;
         varying vec3 vRivWorldPos;
-        varying vec2 vRivUv;`
+        varying vec2 vRivUv;
+        varying float vRivWaveH;`
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        // Exact analytical Gerstner-style wave derivatives -> silky smooth rolling normals across every wave!
+        vec4 rivWpN = modelMatrix * vec4(position, 1.0);
+        float bankMaskN = smoothstep(0.0, 0.24, min(uv.y, 1.0 - uv.y));
+        float p1 = rivWpN.x * 0.62 - uTime * 1.35 + rivWpN.z * 0.34;
+        float p2 = rivWpN.x * 1.18 - uTime * 1.85 - rivWpN.z * 0.68;
+        float p3 = rivWpN.x * 0.38 - uTime * 0.92 + rivWpN.z * 0.95;
+        float dhdx = (cos(p1) * 0.042 * 0.62 - sin(p2) * 0.022 * 1.18 + cos(p3) * 0.016 * 0.38) * bankMaskN;
+        float dhdz = (cos(p1) * 0.042 * 0.34 + sin(p2) * 0.022 * 0.68 + cos(p3) * 0.016 * 0.95) * bankMaskN;
+        // PlaneGeometry lies in local XY before rotation.x = -PI/2 (local +Y = world -Z, local +Z = world +Y)
+        objectNormal = normalize(vec3(-dhdx, dhdz, 1.0));`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vRivUv = uv;
         vec4 rivWp0 = modelMatrix * vec4(transformed, 1.0);
-        float bankMask = smoothstep(0.0, 0.22, min(uv.y, 1.0 - uv.y));
-        float swell1 = sin(rivWp0.x * 0.75 - uTime * 2.15 + rivWp0.z * 0.45) * 0.048;
-        float swell2 = cos(rivWp0.x * 1.45 - uTime * 3.05 - rivWp0.z * 0.85) * 0.026;
+        float bankMask = smoothstep(0.0, 0.24, min(uv.y, 1.0 - uv.y));
+        float w1 = sin(rivWp0.x * 0.62 - uTime * 1.35 + rivWp0.z * 0.34) * 0.042;
+        float w2 = cos(rivWp0.x * 1.18 - uTime * 1.85 - rivWp0.z * 0.68) * 0.022;
+        float w3 = sin(rivWp0.x * 0.38 - uTime * 0.92 + rivWp0.z * 0.95) * 0.016;
+        float totalWave = (w1 + w2 + w3) * bankMask;
+        vRivWaveH = totalWave;
         // PlaneGeometry lies in local XY before rotation.x = -PI/2 -> displace along local Z (world +Y!)
-        transformed.z += (swell1 + swell2) * bankMask;`
+        transformed.z += totalWave;`
       )
       .replace(
         '#include <worldpos_vertex>',
@@ -733,11 +756,13 @@ export function createFlowingRiverMaterial(): THREE.MeshStandardMaterial {
         `#include <common>
         uniform float uTime;
         uniform float uChase;
+        uniform float uDetail;
         uniform vec3 uWaterCamPos;
         uniform vec4 uReflPos[5];
         uniform vec3 uReflColor[5];
         varying vec3 vRivWorldPos;
         varying vec2 vRivUv;
+        varying float vRivWaveH;
         ${AAA_COLOR_SHADE_FN}
         float rivHash(vec2 p) {
           p = fract(p * vec2(127.1, 311.7));
@@ -747,7 +772,8 @@ export function createFlowingRiverMaterial(): THREE.MeshStandardMaterial {
         float rivNoise(vec2 p) {
           vec2 i = floor(p);
           vec2 f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
+          // C2-continuous quintic interpolation -> silky liquid flow with zero grid faceting!
+          f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
           return mix(
             mix(rivHash(i), rivHash(i + vec2(1.0, 0.0)), f.x),
             mix(rivHash(i + vec2(0.0, 1.0)), rivHash(i + vec2(1.0, 1.0)), f.x),
@@ -759,47 +785,50 @@ export function createFlowingRiverMaterial(): THREE.MeshStandardMaterial {
         '#include <map_fragment>',
         `#include <map_fragment>
         float edgeDist = min(vRivUv.y, 1.0 - vRivUv.y);
-        float centerFactor = smoothstep(0.0, 0.42, edgeDist);
-        float flowSpeed = 1.45 + centerFactor * 0.85;
-        vec2 fp1 = vec2(vRivWorldPos.x * 0.42 - uTime * flowSpeed * 0.55, vRivWorldPos.z * 0.72);
-        vec2 fp2 = vec2(vRivWorldPos.x * 0.95 - uTime * flowSpeed * 0.95, vRivWorldPos.z * 1.45 + sin(vRivWorldPos.x * 0.35 + uTime) * 0.35);
+        float centerFactor = smoothstep(0.0, 0.44, edgeDist);
+        float flowSpeed = 0.85 + centerFactor * 0.52;
+        vec2 fp1 = vec2(vRivWorldPos.x * 0.36 - uTime * flowSpeed * 0.58, vRivWorldPos.z * 0.62);
+        vec2 fp2 = vec2(vRivWorldPos.x * 0.78 - uTime * flowSpeed * 0.88, vRivWorldPos.z * 1.18 + sin(vRivWorldPos.x * 0.28 + uTime * 0.65) * 0.28);
         float n1 = rivNoise(fp1);
         float n2 = rivNoise(fp2);
-        float flowWave = n1 * 0.6 + n2 * 0.4;
+        float flowWave = n1 * 0.62 + n2 * 0.38;
 
-        // Depth & current color shading: deep eerie teal-blue center -> murky blue-green shallows
-        vec3 deepCol = vec3(0.032, 0.115, 0.19);
-        vec3 shallowCol = vec3(0.085, 0.23, 0.30);
+        // Depth & current color shading: deep midnight-teal center -> silky blue-green shallows
+        vec3 deepCol = vec3(0.032, 0.12, 0.20);
+        vec3 shallowCol = vec3(0.088, 0.24, 0.31);
         vec3 riverBase = mix(shallowCol, deepCol, centerFactor);
-        riverBase = mix(riverBase * 0.82, riverBase * 1.32, flowWave);
+        float crestLift = smoothstep(-0.04, 0.06, vRivWaveH);
+        riverBase = mix(riverBase * 0.86, riverBase * 1.28, flowWave * 0.7 + crestLift * 0.3);
 
-        // Animated white foam lapping along both riverbanks + subtle rushing current streaks
-        float bankFoam = smoothstep(0.13, 0.01, edgeDist) * smoothstep(0.32, 0.78, n2 + sin(vRivWorldPos.x * 1.8 - uTime * 2.6) * 0.18);
-        float streakFoam = smoothstep(0.76, 0.94, n1 * n2 * 1.45) * centerFactor * 0.55;
-        float totalFoam = clamp(bankFoam * 0.75 + streakFoam, 0.0, 0.88);
-        diffuseColor.rgb = mix(riverBase, vec3(0.72, 0.86, 0.94), totalFoam);
-        diffuseColor.a = mix(0.74, 0.92, clamp(centerFactor + totalFoam * 0.4, 0.0, 1.0));`
+        // Smooth gently-lapping bank foam + silky downstream current ribbons
+        float bankLap = sin(vRivWorldPos.x * 1.25 - uTime * 1.55) * 0.018;
+        float bankFoam = smoothstep(0.12 + bankLap, 0.008, edgeDist) * smoothstep(0.36, 0.76, n2);
+        float streakFoam = smoothstep(0.74, 0.92, n1 * 0.55 + n2 * 0.45) * centerFactor * 0.36;
+        float totalFoam = clamp(bankFoam * 0.68 + streakFoam, 0.0, 0.82);
+        diffuseColor.rgb = mix(riverBase, vec3(0.74, 0.88, 0.95), totalFoam);
+        diffuseColor.a = mix(0.74, 0.92, clamp(centerFactor + totalFoam * 0.38, 0.0, 1.0));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        float rivRoughWave = sin(vRivWorldPos.x * 2.6 - uTime * 3.4 + vRivWorldPos.z * 1.9) * 0.5 + 0.5;
-        roughnessFactor = clamp(0.05 + rivRoughWave * 0.08, 0.04, 0.16);`
+        float rivRoughWave = sin(vRivWorldPos.x * 1.7 - uTime * 1.65 + vRivWorldPos.z * 1.4) * 0.5 + 0.5;
+        roughnessFactor = clamp(0.04 + rivRoughWave * 0.06, 0.03, 0.13);`
       )
       .replace(
         '#include <opaque_fragment>',
-        `// Fresnel moonlit river sheen + directional flow specular sparkles + nearby character reflections!
+        `// Silky Fresnel moonlit river sheen + smooth rolling specular ribbons + reflections (fast-skipped on mobile/low!)
         vec3 rivViewDir = normalize(vViewPosition);
-        float rivFresnel = pow(1.0 - clamp(abs(dot(normal, rivViewDir)), 0.0, 1.0), 2.5);
-        float glint = pow(max(0.0, sin(vRivWorldPos.x * 3.4 - uTime * 4.2 + cos(vRivWorldPos.z * 2.9 + uTime * 1.8))), 12.0);
-        outgoingLight += vec3(0.22, 0.40, 0.56) * rivFresnel * 0.68 + vec3(0.45, 0.64, 0.78) * glint * 0.28;
+        float rivFresnel = pow(1.0 - clamp(abs(dot(normal, rivViewDir)), 0.0, 1.0), 2.4);
+        float silkyGlint = smoothstep(0.62, 0.98, sin(vRivWorldPos.x * 2.1 - uTime * 1.9 + cos(vRivWorldPos.z * 2.0 + uTime * 1.05)) * 0.5 + 0.5);
+        outgoingLight += vec3(0.22, 0.40, 0.56) * rivFresnel * 0.68 + vec3(0.42, 0.62, 0.76) * silkyGlint * 0.18;
 
         vec3 rToFrag = vRivWorldPos - uWaterCamPos;
-        float rCamDist = length(rToFrag);
-        if (rCamDist < 16.0) {
-          float nearF = smoothstep(16.0, 2.5, rCamDist);
-          float wx = sin(vRivWorldPos.x * 4.0 - uTime * 3.2) * 0.032;
-          float wz = cos(vRivWorldPos.z * 4.5 + uTime * 2.2) * 0.032;
+        float rCamDistSq = dot(rToFrag, rToFrag);
+        if (uDetail > 0.5 && rCamDistSq < 196.0) {
+          float rCamDist = sqrt(rCamDistSq);
+          float nearF = smoothstep(14.0, 2.4, rCamDist);
+          float wx = sin(vRivWorldPos.x * 2.8 - uTime * 1.8) * 0.024;
+          float wz = cos(vRivWorldPos.z * 3.1 + uTime * 1.4) * 0.024;
           vec3 waterN = normalize(vec3(wx, 1.0, wz));
           vec3 reflRay = reflect(rToFrag / max(0.001, rCamDist), waterN);
           float rXZLen = length(reflRay.xz);
@@ -813,10 +842,10 @@ export function createFlowingRiverMaterial(): THREE.MeshStandardMaterial {
               if (rp.w > 0.5) {
                 vec2 toC = rp.xz - vRivWorldPos.xz;
                 float tAlong = dot(toC, rDir);
-                if (tAlong > 0.04 && tAlong < 8.5) {
-                  float lat = abs(toC.x * rDir.y - toC.y * rDir.x) + sin(vRivWorldPos.x * 5.0 - uTime * 3.6) * 0.03;
+                if (tAlong > 0.04 && tAlong < 8.0) {
+                  float lat = abs(toC.x * rDir.y - toC.y * rDir.x) + sin(vRivWorldPos.x * 3.6 - uTime * 2.1) * 0.022;
                   float h = slope * tAlong - rp.y;
-                  float pf = smoothstep(8.5, 0.5, tAlong);
+                  float pf = smoothstep(8.0, 0.5, tAlong);
                   float sil = (1.0 - smoothstep(0.18, 0.28, lat)) * smoothstep(0.0, 0.15, h) * (1.0 - smoothstep(1.55, 1.85, h)) * pf;
                   if (sil > 0.01) {
                     vec3 cCol = rp.w < 1.5 ? uReflColor[ri] * 0.85 : vec3(0.28, 0.12, 0.14);
@@ -833,7 +862,7 @@ export function createFlowingRiverMaterial(): THREE.MeshStandardMaterial {
         #include <opaque_fragment>`
       );
   };
-  mat.customProgramCacheKey = () => 'dlb_flowing_river_v1';
+  mat.customProgramCacheKey = () => 'dlb_flowing_river_v2';
   return mat;
 }
 

@@ -67,6 +67,7 @@ interface GameHUDProps {
   onToggleMinimap?: () => void;
   onCloseMinimap?: () => void;
   pingMs: number | null;
+  fps?: number;
   serverRegion?: string | null;
   activeVerse: BibleVerse | null;
   verseMatchedCount: number;
@@ -705,6 +706,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleMinimap,
   onCloseMinimap,
   pingMs,
+  fps,
   serverRegion,
   activeVerse,
   verseMatchedCount,
@@ -1542,6 +1544,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <Clock className={isTablet || !isMobile ? 'w-3.5 h-3.5 text-red-400' : 'w-2.5 h-2.5 text-red-400'} />
               {timeStr}
             </span>
+            {typeof fps === 'number' && (
+              <span
+                className={`inline-flex items-center font-mono-hud font-bold tabular-nums ${
+                  fps >= 50
+                    ? 'text-emerald-400'
+                    : fps >= 30
+                    ? 'text-amber-300'
+                    : 'text-red-400'
+                }`}
+              >
+                {fps} FPS
+              </span>
+            )}
             {pingMs !== null && (
               <span
                 className={`inline-flex items-center gap-0.5 font-mono-hud font-bold ${

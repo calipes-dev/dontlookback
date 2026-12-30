@@ -1121,59 +1121,72 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     legRPitch = 1.42;
     shinRPitch = -1.42;
   } else if (p.isSwimming) {
-    // ---- REALISTIC BIOMECHANICAL SWIMMING (Coordinated Freestyle Crawl + Buoyant Water Treading!) ----
-    const buoyBob = Math.sin(p.time * 2.7) * 0.045;
-    if (moving) {
-      // Streamlined horizontal front-crawl posture gliding smoothly through the flowing river
-      const swPh = ph * 0.62;
-      const kickPh = swPh * 2.6;
-      bodyY = -0.32 + buoyBob;
-      bodyPitch = -0.92;
-      // Natural shoulder roll synchronized with alternating arm recovery!
-      torsoRoll = Math.sin(swPh) * 0.25;
-      torsoYaw = Math.cos(swPh) * 0.13;
-      bodyRoll = Math.sin(swPh) * 0.08;
+    // ---- SILKY-SMOOTH CONTINUOUS-PHASE BIOMECHANICAL SWIMMING (Seamless Tread <-> Freestyle Glide!) ----
+    const prevMoveBlend = (rig.userData.swimMoveBlend as number) ?? 0;
+    const targetMoveBlend = Math.min(1, Math.max(0, (p.speed - 0.08) / 1.25));
+    const moveBlend = damp(prevMoveBlend, targetMoveBlend, 4.8, dt);
+    rig.userData.swimMoveBlend = moveBlend;
 
-      // 4-Phase Alternating Freestyle Arm Cycle (Entry -> Catch -> Pull -> High-Elbow Recovery)
-      armLPitch = 1.62 + Math.sin(swPh) * 1.18;
-      forearmLPitch = Math.max(0.18, 0.72 + Math.cos(swPh) * 0.58);
-      armLRoll = -0.18 - Math.max(0, Math.cos(swPh)) * 0.26;
+    // Continuous accumulated swim phase -> ZERO phase jumps when starting, stopping, or changing swim speed!
+    const swimFreq = 2.55 + moveBlend * (p.isRunning ? 3.05 : 2.35);
+    const swPh = ((rig.userData.swimPhase as number) ?? 0) + dt * swimFreq;
+    rig.userData.swimPhase = swPh;
+    const kickPh = swPh * 2.15;
 
-      armRPitch = 1.62 + Math.sin(swPh + Math.PI) * 1.18;
-      forearmRPitch = Math.max(0.18, 0.72 + Math.cos(swPh + Math.PI) * 0.58);
-      armRRoll = 0.18 + Math.max(0, Math.cos(swPh + Math.PI)) * 0.26;
+    const buoyBob = Math.sin(swPh * 0.55) * (0.048 - moveBlend * 0.014);
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-      // Coordinated 6-Beat Flutter Kick with natural knee water-drag lag
-      legLPitch = -0.14 + Math.sin(kickPh) * 0.36;
-      shinLPitch = -0.24 - Math.sin(kickPh - 0.72) * 0.32;
-      legRPitch = -0.14 - Math.sin(kickPh) * 0.36;
-      shinRPitch = -0.24 + Math.sin(kickPh - 0.72) * 0.32;
+    // Treading Water pose (moveBlend = 0)
+    const treadBodyY = -0.43 + buoyBob;
+    const treadBodyPitch = -0.16;
+    const treadTorsoPitch = 0.08;
+    const treadArmLP = 0.56 + Math.sin(swPh) * 0.16;
+    const treadArmLR = -0.44 + Math.cos(swPh) * 0.22;
+    const treadForeLP = 0.72 + Math.sin(swPh) * 0.14;
+    const treadArmRP = 0.56 - Math.sin(swPh) * 0.16;
+    const treadArmRR = 0.44 - Math.cos(swPh) * 0.22;
+    const treadForeRP = 0.72 - Math.sin(swPh) * 0.14;
+    const treadLegLP = 0.28 + Math.sin(swPh * 1.1) * 0.24;
+    const treadShinLP = -0.56 - Math.cos(swPh * 1.1) * 0.22;
+    const treadLegRP = 0.28 - Math.sin(swPh * 1.1) * 0.24;
+    const treadShinRP = -0.56 + Math.cos(swPh * 1.1) * 0.22;
 
-      // Head lifted cleanly above the waterline with subtle breathing cadence
-      headPitchOverride = 0.84 + Math.sin(swPh * 0.5) * 0.07;
-      headYawOverride = Math.sin(swPh) * 0.16;
-    } else {
-      // Stationary Buoyant Treading Water: upright float + figure-8 sculling arms + bicycle leg kicks
-      const treadT = p.time * 3.8;
-      bodyY = -0.44 + buoyBob;
-      bodyPitch = -0.16;
-      torsoPitch = 0.08;
-      armLPitch = 0.58 + Math.sin(treadT) * 0.18;
-      armLRoll = -0.44 + Math.cos(treadT) * 0.24;
-      forearmLPitch = 0.72 + Math.sin(treadT) * 0.16;
+    // Streamlined Freestyle Glide pose (moveBlend = 1)
+    const glideBodyY = -0.32 + buoyBob;
+    const glideBodyPitch = -0.88;
+    const glideArmLP = 1.58 + Math.sin(swPh) * 1.12;
+    const glideForeLP = Math.max(0.2, 0.72 + Math.cos(swPh) * 0.52);
+    const glideArmLR = -0.18 - Math.max(0, Math.cos(swPh)) * 0.24;
+    const glideArmRP = 1.58 + Math.sin(swPh + Math.PI) * 1.12;
+    const glideForeRP = Math.max(0.2, 0.72 + Math.cos(swPh + Math.PI) * 0.52);
+    const glideArmRR = 0.18 + Math.max(0, Math.cos(swPh + Math.PI)) * 0.24;
+    const glideLegLP = -0.12 + Math.sin(kickPh) * 0.34;
+    const glideShinLP = -0.24 - Math.sin(kickPh - 0.68) * 0.28;
+    const glideLegRP = -0.12 - Math.sin(kickPh) * 0.34;
+    const glideShinRP = -0.24 + Math.sin(kickPh - 0.68) * 0.28;
 
-      armRPitch = 0.58 - Math.sin(treadT) * 0.18;
-      armRRoll = 0.44 - Math.cos(treadT) * 0.24;
-      forearmRPitch = 0.72 - Math.sin(treadT) * 0.16;
+    bodyY = lerp(treadBodyY, glideBodyY, moveBlend);
+    bodyPitch = lerp(treadBodyPitch, glideBodyPitch, moveBlend);
+    torsoPitch = lerp(treadTorsoPitch, 0, moveBlend);
+    torsoRoll = Math.sin(swPh) * 0.22 * moveBlend;
+    torsoYaw = Math.cos(swPh) * 0.12 * moveBlend;
+    bodyRoll = Math.sin(swPh) * 0.075 * moveBlend;
 
-      legLPitch = 0.28 + Math.sin(treadT * 1.1) * 0.26;
-      shinLPitch = -0.58 - Math.cos(treadT * 1.1) * 0.24;
-      legRPitch = 0.28 - Math.sin(treadT * 1.1) * 0.26;
-      shinRPitch = -0.58 + Math.cos(treadT * 1.1) * 0.24;
+    armLPitch = lerp(treadArmLP, glideArmLP, moveBlend);
+    forearmLPitch = lerp(treadForeLP, glideForeLP, moveBlend);
+    armLRoll = lerp(treadArmLR, glideArmLR, moveBlend);
 
-      headPitchOverride = 0.1;
-      headYawOverride = Math.sin(p.time * 1.1) * 0.18;
-    }
+    armRPitch = lerp(treadArmRP, glideArmRP, moveBlend);
+    forearmRPitch = lerp(treadForeRP, glideForeRP, moveBlend);
+    armRRoll = lerp(treadArmRR, glideArmRR, moveBlend);
+
+    legLPitch = lerp(treadLegLP, glideLegLP, moveBlend);
+    shinLPitch = lerp(treadShinLP, glideShinLP, moveBlend);
+    legRPitch = lerp(treadLegRP, glideLegRP, moveBlend);
+    shinRPitch = lerp(treadShinRP, glideShinRP, moveBlend);
+
+    headPitchOverride = lerp(0.12, 0.8 + Math.sin(swPh * 0.5) * 0.06, moveBlend);
+    headYawOverride = lerp(Math.sin(p.time * 0.9) * 0.14, Math.sin(swPh) * 0.14, moveBlend);
   } else if (p.isCastingSkill) {
     // Dramatic raised-arm prayer / role skill cast flourish!
     const pulse = Math.sin(p.time * 14) * 0.12;
@@ -1371,14 +1384,14 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     forearmRPitch = 0.85;
   }
 
-  const k = p.isElectrocuted ? 26 : p.isSwimming ? 9 : 12;
+  const k = p.isElectrocuted ? 26 : p.isSwimming ? 7.2 : 12;
   body.position.y = damp(body.position.y, bodyY, k, dt);
   body.rotation.x = damp(body.rotation.x, bodyPitch, k, dt);
   body.rotation.z = damp(body.rotation.z, bodyRoll, k, dt);
   torso.rotation.x = damp(torso.rotation.x, torsoPitch, k, dt);
   torso.rotation.z = damp(torso.rotation.z, torsoRoll, k, dt);
-  torso.rotation.y = damp(torso.rotation.y, torsoYaw, 10, dt);
-  body.rotation.y = damp(body.rotation.y, bodyYaw, 10, dt);
+  torso.rotation.y = damp(torso.rotation.y, torsoYaw, p.isSwimming ? 7.5 : 10, dt);
+  body.rotation.y = damp(body.rotation.y, bodyYaw, p.isSwimming ? 7.5 : 10, dt);
   const chest = 1 + breath;
   torso.scale.set(chest, 1, chest);
 
@@ -1396,9 +1409,9 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
         ? 0
         : Math.sin(p.time * 1.1) * 0.12;
     head.rotation.x = damp(head.rotation.x, targetHeadPitch, k, dt);
-    head.rotation.y = damp(head.rotation.y, targetHeadYaw, 8, dt);
+    head.rotation.y = damp(head.rotation.y, targetHeadYaw, p.isSwimming ? 6.5 : 8, dt);
   }
-  const armK = p.isTypingNumpad ? 22 : k;
+  const armK = p.isTypingNumpad ? 22 : p.isSwimming ? 8.2 : k;
   if (armL) {
     armL.rotation.x = damp(armL.rotation.x, armLPitch, armK, dt);
     armL.rotation.y = damp(armL.rotation.y, armLYaw, armK, dt);

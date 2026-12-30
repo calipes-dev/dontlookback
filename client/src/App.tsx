@@ -111,6 +111,7 @@ export const App: React.FC = () => {
   const [connected, setConnected] = useState(false);
   const [onlineCount, setOnlineCount] = useState(1);
   const [pingMs, setPingMs] = useState<number | null>(null);
+  const [fps, setFps] = useState<number>(60);
   const [serverRegion, setServerRegion] = useState<string | null>(null);
   const [serverStatus, setServerStatus] = useState<'ready' | 'waking' | 'connecting'>('connecting');
   const [wakeOverlayArmed, setWakeOverlayArmed] = useState(false);
@@ -671,6 +672,7 @@ export const App: React.FC = () => {
           onFlashlightChange: (on) => setFlashlightOn(on),
           onPointerLockChange: (locked) => setIsPointerLocked(locked),
           onVitalsChange: (v) => setVitals(v),
+          onFpsChange: (f) => setFps(f),
           onSpectateTargetChange: (lbl) => setSpectateLabel(lbl),
         });
         sceneRef.current.applyQuality(settings.videoQuality);
@@ -1034,6 +1036,7 @@ export const App: React.FC = () => {
           onToggleMinimap={() => setMinimapOpen((v) => !v)}
           onCloseMinimap={() => setMinimapOpen(false)}
           pingMs={pingMs}
+          fps={fps}
           serverRegion={room.code === 'SOLO' ? null : serverRegion}
           activeVerse={activeVerse}
           verseMatchedCount={verseMatchedCount}
