@@ -23,7 +23,6 @@ import {
   Pause,
   Wifi,
   Megaphone,
-  Maximize2,
   X,
   Map as MapIcon,
 } from 'lucide-react';
@@ -345,26 +344,11 @@ const CircularRadar: React.FC<{
         e.stopPropagation();
         onOpenMap?.();
       }}
-      title={deviceTier === 'desktop' ? 'Open Full Map [M]' : 'Tap to Open Full Map'}
+      title={deviceTier === 'desktop' ? 'Open Full Map [M]' : 'Open Full Map'}
       aria-label="Open Full Map"
       className={`pointer-events-auto relative rounded-full overflow-hidden border border-white/30 hover:border-amber-300/80 shadow-[0_0_20px_rgba(0,0,0,0.72)] bg-black/80 cursor-pointer transition active:scale-95 touch-manipulation ${sizeClass}`}
     >
       <canvas ref={canvasRef} width={canvasPx} height={canvasPx} className="w-full h-full block" />
-      <span
-        className={`absolute bottom-1 right-1/2 translate-x-1/2 rounded-full bg-black/80 border border-white/25 text-zinc-200 font-mono-hud font-bold flex items-center justify-center pointer-events-none ${
-          deviceTier === 'tablet'
-            ? 'px-1.5 py-0.5 text-[9px] gap-0.5'
-            : deviceTier === 'desktop'
-            ? 'px-1.5 py-0.5 text-[9px]'
-            : 'px-1 py-0.5 text-[7px]'
-        }`}
-      >
-        {deviceTier === 'desktop' ? (
-          '[M]'
-        ) : (
-          <Maximize2 className={deviceTier === 'tablet' ? 'w-3 h-3' : 'w-2 h-2'} />
-        )}
-      </span>
     </button>
   );
 };

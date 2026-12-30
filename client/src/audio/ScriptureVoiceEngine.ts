@@ -51,56 +51,387 @@ const isMobileSpeechEnv = (): boolean => {
   );
 };
 
+/**
+ * Rich phonetic alias table for scripture words (handles fast speech, phone mics,
+ * background horror audio, and global/Philippine English accent transcriptions).
+ */
 const COMMON_HOMOPHONES: Record<string, string[]> = {
-  the: ['thee', 'da', 'de'],
-  thee: ['the', 'see', 'tea'],
-  thy: ['die', 'my', 'thigh', 'tie'],
-  thou: ['now', 'how', 'though'],
-  whom: ['who', 'home', 'room', 'womb'],
-  shall: ['shell', 'show', 'shalt'],
-  lord: ['word', 'laud', 'board'],
-  fear: ['here', 'hear', 'for', 'near'],
-  no: ['know', 'now'],
-  rod: ['road', 'rot', 'red'],
-  staff: ['stuff', 'staph'],
-  dread: ['dead', 'red', 'bread'],
-  walk: ['work', 'woke'],
-  through: ['threw', 'true', 'to'],
-  valley: ['vally', 'rally', 'alley'],
-  shadow: ['shadows', 'shallow'],
-  death: ['deaf', 'debt', 'desk'],
-  evil: ['eagles', 'even', 'able'],
-  with: ['width', 'will'],
-  art: ['are', 'heart'],
-  me: ['my', 'be'],
-  light: ['like', 'night', 'right'],
-  my: ['by', 'might'],
-  i: ['eye', 'aye', 'hi'],
-  in: ['and', 'on'],
-  of: ['off', 'have'],
-  unto: ['into', 'onto', 'to'],
-  ye: ['he', 'you', 'yeah'],
+  a: ['uh', 'ah', 'eh', 'ay', 'the', 'i', 'at', 'of'],
+  am: ['im', 'um', 'em', 'an', 'and', 'ham', 'arm', 'aim', 'm', 'are'],
+  and: ['an', 'in', 'end', 'hand', 'land', 'sand', 'on', 'add', 'ant', 'am', 'n'],
+  arrow: ['narrow', 'hero', 'sorrow', 'borrow', 'error', 'aero', 'aro', 'arrows', 'area', 'sparrow', 'marrow'],
+  art: ['are', 'heart', 'hard', 'part'],
+  be: ['bee', 'me', 'we', 'b', 'the', 'by', 'pea', 'see', 'he', 'been'],
+  but: ['bat', 'bot', 'put', 'cut', 'not', 'by', 'about', 'boat', 'bud', 'bit', 'that'],
+  by: ['buy', 'bye', 'my', 'pie', 'bi', 'high', 'why', 'boy', 'be', 'but', 'b'],
+  control: ['console', 'patrol', 'controls', 'controlled', 'cantrol', 'central', 'roll', 'troll', 'scroll', 'stroll'],
+  darkest: ['darkness', 'dark', 'target', 'market', 'darkis', 'darked', 'darcus', 'dorcas', 'darks'],
+  darkness: ['darkest', 'dark', 'darks', 'darcus', 'target', 'doctors', 'darknes', 'darkless'],
+  day: ['they', 'say', 'way', 'pay', 'bay', 'may', 'hey', 'date', 'days', 'die', 'gray', 'play', 'today', 'de'],
+  death: ['deaf', 'debt', 'desk', 'dead', 'depth', 'dad', 'that', 'date'],
+  devil: ['debil', 'double', 'level', 'rebel', 'table', 'evil', 'label', 'pebble', 'devils', 'debel', 'divil', 'devel', 'bevel', 'revel'],
+  dismayed: ['dismay', 'display', 'displayed', 'delayed', 'made', 'thismade', 'dismade', 'decayed', 'smade', 'stayed', 'desmay', 'dismays', 'dismiss', 'dismissed', 'dismate'],
+  do: ['to', 'too', 'two', 'due', 'though', 'go', 'you', 'dont', 'does', 'did', 'du', 'dew'],
+  dread: ['dead', 'red', 'bread', 'thread', 'tread', 'drake', 'dreads'],
+  even: ['ivan', 'heaven', 'ever', 'evil', 'seven', 'event', 'if', 'evel'],
+  evil: ['eagles', 'even', 'able', 'eagle', 'people', 'label', 'table', 'level', 'devil', 'evils', 'evel', 'ibel', 'ebel', 'ibol', 'ival', 'oval', 'civil'],
+  fear: ['here', 'hear', 'for', 'near', 'peer', 'pier', 'beer', 'fair', 'feel', 'fill', 'fire', 'fur', 'dear', 'gear', 'tear', 'year', 'clear', 'pure', 'pair', 'bear', 'fer', 'fier', 'fears'],
+  flee: ['free', 'flea', 'please', 'play', 'fly', 'fee', 'three', 'tree', 'knee', 'see', 'bleed', 'flees', 'fled', 'pree', 'flie', 'fle', 'glee', 'plea'],
+  flies: ['fly', 'fries', 'price', 'plays', 'place', 'lies', 'eyes', 'lights', 'flash', 'flesh', 'plies', 'slice', 'twice', 'rise', 'flight', 'flags', 'flays'],
+  for: ['four', 'far', 'or', 'from', 'pour', 'poor', 'floor', 'before', 'more', 'war', 'fur', 'fo'],
+  from: ['form', 'for', 'front', 'prom', 'drum', 'plum', 'rum', 'arm', 'farm', 'frame', 'frum', 'fom', 'ram', 'some'],
+  gave: ['give', 'cave', 'game', 'gay', 'save', 'wave', 'grave', 'pave', 'have', 'gate', 'get', 'gib'],
+  god: ['got', 'good', 'guard', 'rod', 'odd', 'cod', 'dog', 'gad', 'gods', 'gold', 'guide', 'lord'],
+  has: ['as', 'have', 'had', 'us', 'is', 'was', 'house', 'hats', 'haz', 'his'],
+  he: ['she', 'we', 'ye', 'hi', 'the', 'key', 'sea', 'see', 'be', 'here', 'his', 'hell', 'hes'],
+  i: ['eye', 'aye', 'hi', 'my', 'a', 'ai', 'high', 'im', 'ill'],
+  in: ['and', 'on', 'an', 'end', 'into', 'is', 'it', 'inn', 'him', 'n'],
+  is: ['its', 'his', 'as', 'us', 'in', 'ease', 'he', 's', 'es', 'this', 'yes'],
+  it: ['at', 'is', 'eat', 'if', 'in', 'hit', 'bit', 'sit', 'fit', 'yet', 'id', 'et'],
+  light: ['like', 'night', 'right', 'life', 'line', 'white', 'bright', 'might', 'fight', 'sight', 'flight', 'lights', 'lit', 'bite', 'lay', 'late'],
+  lord: ['word', 'laud', 'board', 'load', 'loud', 'road', 'lordy', 'lords', 'lorde', 'law', 'low', 'sword', 'cord', 'ford', 'rod', 'gold', 'world', 'god'],
+  love: ['lab', 'laugh', 'live', 'glove', 'of', 'dove', 'above', 'lob', 'log', 'law', 'low', 'loves', 'loved', 'lub', 'lav'],
+  me: ['my', 'be', 'we', 'see', 'knee', 'mi'],
+  my: ['by', 'might', 'me', 'i', 'may', 'mine', 'hi', 'buy', 'eye'],
+  night: ['knight', 'light', 'right', 'nice', 'nine', 'might', 'bite', 'fight', 'sight', 'white', 'height', 'not', 'nights'],
+  no: ['know', 'now', 'not', 'oh', 'go', 'so', 'low', 'new', 'nor'],
+  nor: ['no', 'or', 'more', 'door', 'for', 'north', 'knorr', 'nur', 'not', 'near', 'now'],
+  not: ['knot', 'nut', 'hot', 'lot', 'got', 'no', 'now', 'dot', 'pot', 'but', 'that', 'dont', 'naught'],
+  of: ['off', 'have', 'up', 'a', 'if', 'love', 'all', 'or', 'on', 'uh'],
+  overcome: ['outcome', 'overcame', 'overcomes', 'welcome', 'become', 'overcom', 'obercom', 'overdone', 'overrun'],
+  power: ['flower', 'tower', 'pour', 'poor', 'hour', 'our', 'powder', 'bauer', 'paw', 'powers', 'shower', 'powered', 'pauer'],
+  resist: ['racist', 'assist', 'exist', 'recess', 'list', 'rest', 'resists', 'resisted', 'receipt', 'recent', 'reset', 'release', 'insist', 'persist', 'resis'],
+  rod: ['road', 'rot', 'red', 'god', 'nod'],
+  salvation: ['starvation', 'celebration', 'solution', 'foundation', 'station', 'nation', 'salbasyon', 'salbasion', 'salvations', 'salvage', 'sensation', 'vacation', 'creation', 'salivation', 'servasion', 'serbation', 'salvason', 'salvasyon'],
+  self: ['cell', 'sell', 'shelf', 'safe', 'save', 'shell', 'health', 'help', 'elf', 'sel', 'selfs', 'itself'],
+  shadow: ['shadows', 'shallow', 'shado', 'chateau', 'saddle'],
+  shall: ['shell', 'show', 'shalt', 'sal', 'sell', 'all', 'should', 'shout', 'child', 'shawl', 'shal', 'sall', 'cell', 'she'],
+  shines: ['signs', 'shine', 'science', 'shining', 'lines', 'finds', 'minds', 'fines', 'spines', 'chimes', 'times', 'shins', 'shined', 'shyne'],
+  spirit: ['speed', 'sprint', 'split', 'spread', 'spirits', 'spit', 'spear', 'sphere', 'pirate', 'period', 'street', 'sweet', 'spiret'],
+  staff: ['stuff', 'staph', 'stop', 'step'],
+  submit: ['summit', 'somemeat', 'permit', 'commit', 'admit', 'submits', 'submitted', 'sub', 'someday', 'somebody', 'subnet', 'subject', 'sapmit'],
+  terror: ['error', 'tear', 'tailor', 'teller', 'terrors', 'terrible', 'terra', 'tara', 'tiror', 'taro', 'mirror', 'horror', 'tower'],
+  that: ['dat', 'cat', 'hat', 'fat', 'what', 'the', 'this', 'at', 'dad', 'bad', 'dot'],
+  the: ['thee', 'da', 'de', 'di', 'a', 'uh', 'to', 'they', 'that', 'this'],
+  thee: ['the', 'see', 'tea', 'd', 'dee'],
+  therefore: ['therefor', 'before', 'darefor', 'derfor', 'therefour', 'wherefore', 'airforce', 'effort', 'airport', 'heretofore', 'derfore'],
+  thou: ['now', 'how', 'though', 'down', 'cow'],
+  though: ['dough', 'do', 'go', 'so', 'low', 'toe', 'throw', 'through', 'thou', 'those', 'thought', 'show', 'no'],
+  through: ['threw', 'true', 'thru', 'drew', 'two', 'too', 'to', 'do', 'crew', 'blue', 'throw', 'truth'],
+  thy: ['die', 'my', 'thigh', 'tie', 'by', 'dye'],
+  to: ['too', 'two', 'do', 'the', 'so', 'go', 'into', 'onto', 'tu'],
+  unto: ['into', 'onto', 'to', 'undo', 'until'],
+  us: ['as', 'is', 'ask', 'was', 'bus', 'plus', 'up', 'has', 'thus', 'earth', 'ours'],
+  valley: ['vally', 'rally', 'alley', 'ballet', 'bally', 'barley', 'belly', 'body', 'volley', 'bali', 'vali', 'bully', 'value', 'wally'],
+  walk: ['work', 'woke', 'rock', 'wall', 'talk', 'walked', 'walks', 'folk', 'lock', 'luck', 'look', 'awk'],
+  whom: ['who', 'home', 'room', 'womb', 'boom', 'hum', 'him', 'from', 'zoom', 'loom', 'whoom', 'hoom', 'one'],
+  will: ['well', 'wheel', 'we', 'bill', 'pill', 'fill', 'hill', 'ill', 'real', 'while', 'with'],
+  with: ['width', 'will', 'win', 'we', 'which', 'wish', 'wit', 'wid', 'bit', 'fit', 'wheat', 'sweet', 'myth', 'without'],
+  ye: ['he', 'you', 'yeah', 'yes'],
+  you: ['u', 'your', 'youre', 'to', 'do', 'two', 'too', 'who', 'view', 'new', 'hue', 'use', 'yoo', 'yu'],
+  your: ['youre', 'you', 'our', 'or', 'year', 'door', 'more', 'pure', 'yore', 'yours', 'ur'],
+  yourselves: ['yourself', 'yours', 'your', 'ourselves', 'themselves', 'yourcells', 'yourcell', 'yourshelf', 'youself', 'youselves', 'yourselfs'],
 };
 
-function wordsMatch(heard: string, expected: string): boolean {
-  if (!heard || !expected) return false;
-  if (heard === expected) return true;
-  const alts = COMMON_HOMOPHONES[expected];
-  if (alts && alts.includes(heard)) return true;
-  // Forgiving plural / 1-char typo tolerance for longer words (>= 5 chars)
-  if (expected.length >= 5) {
-    if (heard === `${expected}s` || `${heard}s` === expected) return true;
-    if (Math.abs(heard.length - expected.length) <= 1) {
-      let diff = 0;
-      const len = Math.max(heard.length, expected.length);
-      for (let i = 0; i < len; i++) {
-        if (heard[i] !== expected[i]) diff++;
-        if (diff > 1) break;
-      }
-      if (diff <= 1) return true;
+const CONTRACTION_EXPANSIONS: Record<string, string[]> = {
+  im: ['i', 'am'],
+  ill: ['i', 'will'],
+  youll: ['you', 'will'],
+  youre: ['you', 'are'],
+  dont: ['do', 'not'],
+  wont: ['will', 'not'],
+  cant: ['can', 'not'],
+  cannot: ['can', 'not'],
+  hes: ['he', 'is'],
+  thats: ['that', 'is'],
+  whos: ['who', 'is'],
+  theres: ['there', 'is'],
+};
+
+/** Short connector/function words that SpeechRecognition frequently swallows in continuous speech */
+const SHORT_SKIPPABLE_WORDS = new Set([
+  'a', 'i', 'in', 'of', 'to', 'is', 'am', 'be', 'by', 'do', 'he', 'it', 'my', 'no', 'us',
+  'the', 'and', 'for', 'not', 'but', 'nor', 'you', 'has', 'art', 'ye',
+]);
+
+/** Standard Wagner-Fischer Levenshtein edit distance */
+export function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+
+  let prev = new Array<number>(n + 1);
+  let curr = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+/**
+ * Accent-aware phonetic consonant skeleton (handles f/p, v/b, th/d/t, l/r, s/z/sh/ch,
+ * c/k/g, m/n, silent gh/h, -tion/-sion endings) so imprecise pronunciation still matches wisely
+ * while unrelated words stay rejected.
+ */
+export function phoneticKey(raw: string): string {
+  const w = normalizeWord(raw);
+  if (!w) return '';
+
+  let s = w
+    .replace(/(tion|sion|cion|tial|sial)/g, 'sn')
+    .replace(/ough/g, 'o')
+    .replace(/igh/g, 'i')
+    .replace(/ph/g, 'p')
+    .replace(/wh/g, 'w')
+    .replace(/^kn/, 'n')
+    .replace(/^wr/, 'r')
+    .replace(/ck/g, 'k')
+    .replace(/(sh|ch|zh)/g, 's')
+    .replace(/th/g, 't');
+
+  let out = '';
+  const startsWithVowel = /^[aeiouy]/.test(s);
+  if (startsWithVowel) out += 'V';
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    let code = '';
+    if (ch === 'f' || ch === 'v' || ch === 'p' || ch === 'b') code = 'P';
+    else if (ch === 't' || ch === 'd') code = 'T';
+    else if (ch === 'c' || ch === 'k' || ch === 'q' || ch === 'g') code = 'K';
+    else if (ch === 's' || ch === 'z' || ch === 'x' || ch === 'j') code = 'S';
+    else if (ch === 'l' || ch === 'r') code = 'L';
+    else if (ch === 'm' || ch === 'n') code = 'N';
+    else if (ch === 'w') code = 'W';
+
+    if (code && out[out.length - 1] !== code) {
+      out += code;
     }
   }
+  return out;
+}
+
+function stripSimpleSuffix(w: string): string {
+  if (w.length > 5 && w.endsWith('ing')) return w.slice(0, -3);
+  if (w.length > 4 && w.endsWith('es')) return w.slice(0, -2);
+  if (w.length > 4 && w.endsWith('ed')) return w.slice(0, -2);
+  if (w.length > 3 && w.endsWith('s')) return w.slice(0, -1);
+  return w;
+}
+
+/**
+ * Wise accent-tolerant word matcher:
+ * - Accepts exact matches, homophones/accent aliases, stems, fuzzy spelling similarity,
+ *   and accent-aware phonetic skeleton matches.
+ * - Rejects unrelated words so players must still genuinely pronounce the scripture!
+ * - `strict = true` is used for 1-word lookahead skipping to avoid accidental over-skipping.
+ */
+export function wordsMatch(heardRaw: string, expectedRaw: string, strict = false): boolean {
+  const heard = normalizeWord(heardRaw);
+  const expected = normalizeWord(expectedRaw);
+  if (!heard || !expected) return false;
+  if (heard === expected) return true;
+
+  // 1. Homophone / accent alias table
+  const alts = COMMON_HOMOPHONES[expected];
+  if (alts && alts.includes(heard)) return true;
+
+  // 2. Simple plural/tense stem match
+  if (expected.length >= 3 && heard.length >= 3) {
+    if (stripSimpleSuffix(heard) === stripSimpleSuffix(expected)) return true;
+  }
+
+  const maxLen = Math.max(heard.length, expected.length);
+  const lenDiff = Math.abs(heard.length - expected.length);
+  const rawDist = levenshtein(heard, expected);
+  const rawSim = 1 - rawDist / maxLen;
+
+  // 3. Raw spelling similarity (Levenshtein)
+  if (expected.length >= 5) {
+    if (rawSim >= (strict ? 0.62 : 0.5)) return true;
+    // Shared strong prefix (e.g., "salv*" for "salvation", "dism*" for "dismayed", "dark*" for "darkest")
+    if (
+      !strict &&
+      heard.length >= 4 &&
+      (expected.startsWith(heard.slice(0, 4)) || heard.startsWith(expected.slice(0, 4)))
+    ) {
+      return true;
+    }
+    if (
+      !strict &&
+      heard.length >= 3 &&
+      heard.slice(0, 3) === expected.slice(0, 3) &&
+      rawSim >= 0.44
+    ) {
+      return true;
+    }
+  } else if (expected.length === 4) {
+    if (rawDist <= 1) return true;
+    if (!strict && rawDist <= 2 && heard.length >= 3 && heard[0] === expected[0]) return true;
+  } else if (expected.length === 3) {
+    if (rawDist <= 1 && heard.length >= 2) return true;
+  }
+
+  // 4. Accent-aware phonetic skeleton matching (for words >= 3 chars)
+  if (expected.length >= 3 && heard.length >= 2) {
+    const pkH = phoneticKey(heard);
+    const pkE = phoneticKey(expected);
+
+    if (pkH && pkE) {
+      // Exact phonetic skeleton match (e.g., "debil"=="devil", "pree"=="flee", "salbasyon"=="salvation")
+      if (pkH === pkE && pkE.length >= 2 && lenDiff <= Math.max(3, Math.ceil(expected.length * 0.6))) {
+        return true;
+      }
+
+      if (!strict) {
+        const pkDist = levenshtein(pkH, pkE);
+        const pkMax = Math.max(pkH.length, pkE.length);
+
+        // Allow 1 phonetic class edit on medium/long words when overall length is plausible
+        if (
+          pkE.length >= 3 &&
+          pkH.length >= 2 &&
+          pkDist <= 1 &&
+          lenDiff <= Math.max(3, Math.ceil(expected.length * 0.55))
+        ) {
+          return true;
+        }
+
+        // Allow up to 2 phonetic edits on very long words (e.g. "salvation", "yourselves", "therefore")
+        // provided at least 55% of the phonetic skeleton overlaps!
+        if (
+          expected.length >= 7 &&
+          pkE.length >= 4 &&
+          pkH.length >= 3 &&
+          pkDist <= 2 &&
+          1 - pkDist / pkMax >= 0.55 &&
+          Math.min(heard.length, expected.length) / maxLen >= 0.5
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
   return false;
+}
+
+/** Splits a raw transcript into normalized tokens, expanding common spoken contractions */
+export function tokenizeTranscript(raw: string): string[] {
+  const parts = raw
+    .trim()
+    .split(/[\s\-—]+/)
+    .map(normalizeWord)
+    .filter(Boolean);
+
+  const out: string[] = [];
+  for (const tok of parts) {
+    const expanded = CONTRACTION_EXPANSIONS[tok];
+    if (expanded) {
+      out.push(...expanded);
+    } else {
+      out.push(tok);
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure token-advancement helper (also testable in isolation):
+ * Scans newly spoken tokens starting at `scanStart` against `expectedWords` starting at `matchedCount`.
+ * Supports single-word fuzzy/phonetic matching, 2-word merge ("there for" -> "therefore"),
+ * 1-word split ("selfcontrol" -> "self control"), and safe 1-word lookahead if the mic swallowed a word.
+ */
+export function advanceVerseTokens(
+  fullTokens: string[],
+  expectedWords: string[],
+  startMatched: number,
+  scanStart: number
+): { matchedCount: number; processedTokenCount: number; advanced: boolean } {
+  let matched = startMatched;
+  let processed = Math.max(0, scanStart);
+  let advanced = false;
+
+  for (let idx = Math.max(0, scanStart); idx < fullTokens.length; idx++) {
+    if (matched >= expectedWords.length) break;
+    const tok = fullTokens[idx];
+    const curExpected = expectedWords[matched];
+
+    // 1. Direct fuzzy / phonetic match
+    if (wordsMatch(tok, curExpected)) {
+      matched++;
+      processed = idx + 1;
+      advanced = true;
+      continue;
+    }
+
+    // 2. Two spoken tokens merged into one expected word ("there" + "for" -> "therefore", "this" + "made" -> "dismayed")
+    if (idx + 1 < fullTokens.length) {
+      const merged = tok + fullTokens[idx + 1];
+      if (wordsMatch(merged, curExpected)) {
+        matched++;
+        idx++; // consume both spoken tokens
+        processed = idx + 1;
+        advanced = true;
+        continue;
+      }
+    }
+
+    // 3. One spoken token spanning two expected words ("selfcontrol" -> "self" + "control", "hell" -> "he" + "will")
+    if (matched + 1 < expectedWords.length) {
+      const combinedExpected = curExpected + expectedWords[matched + 1];
+      if (
+        (tok === 'hell' && curExpected === 'he' && expectedWords[matched + 1] === 'will') ||
+        (tok.length >= 5 && wordsMatch(tok, combinedExpected, true))
+      ) {
+        matched += 2;
+        processed = idx + 1;
+        advanced = true;
+        continue;
+      }
+    }
+
+    // 4. Wise 1-word lookahead recovery when SpeechRecognition drops/blurs a word mid-phrase
+    if (matched + 1 < expectedWords.length) {
+      const nextExpected = expectedWords[matched + 1];
+      const strongNext =
+        wordsMatch(tok, nextExpected, true) ||
+        (idx + 1 < fullTokens.length && wordsMatch(tok + fullTokens[idx + 1], nextExpected, true));
+
+      if (strongNext) {
+        const isShortSkipped = SHORT_SKIPPABLE_WORDS.has(curExpected);
+        const confirmedByFollowing =
+          matched + 2 < expectedWords.length &&
+          idx + 1 < fullTokens.length &&
+          wordsMatch(fullTokens[idx + 1], expectedWords[matched + 2]);
+
+        if (isShortSkipped || confirmedByFollowing) {
+          matched += 2;
+          processed = idx + 1;
+          advanced = true;
+          continue;
+        }
+      }
+    }
+  }
+
+  if (!advanced) {
+    processed = fullTokens.length;
+  }
+
+  return { matchedCount: matched, processedTokenCount: processed, advanced };
 }
 
 export class ScriptureVoiceEngine {
@@ -167,7 +498,7 @@ export class ScriptureVoiceEngine {
    * Synchronous user-gesture-safe start!
    * - On Mobile (Android Chrome & iOS Safari): SKIPS getUserMedia so SpeechRecognition gets
    *   100% exclusive access to the phone hardware mic (and keeps speaker volume at full Media level!).
-   * - Uses continuous=false on mobile with clean 260ms auto-restart so sessions never freeze.
+   * - Uses continuous=false on mobile with clean fast auto-restart so sessions never freeze.
    */
   public start(): void {
     if (this.active) return;
@@ -197,7 +528,7 @@ export class ScriptureVoiceEngine {
     // Android Chrome & iOS Safari handle continuous=false + clean delayed restart far more reliably!
     rec.continuous = !mobile;
     rec.interimResults = true;
-    rec.maxAlternatives = 3;
+    rec.maxAlternatives = 5;
     rec.lang = 'en-US';
 
     rec.onsoundstart = () => this.pulseMicActivity(0.45);
@@ -208,10 +539,9 @@ export class ScriptureVoiceEngine {
       this.pulseMicActivity(0.9);
       if (!this.currentVerse || this.expectedWords.length === 0) return;
 
-      // Collect primary transcript tokens AND all alternative tokens from the latest results
-      // (Handles Android Chrome & iOS Safari interim transcript rewrites cleanly without ever skipping words!)
+      // Collect primary transcript tokens AND all alternative token lists from the latest results
       const primaryParts: string[] = [];
-      const recentAltTokens: string[] = [];
+      const recentAltLists: string[][] = [];
 
       const startIdx = Math.max(0, ev.resultIndex);
       for (let i = 0; i < ev.results.length; i++) {
@@ -220,22 +550,16 @@ export class ScriptureVoiceEngine {
           primaryParts.push(res[0].transcript);
         }
         if (i >= startIdx && res) {
-          const altCount = Math.min(3, res.length || 1);
+          const altCount = Math.min(5, res.length || 1);
           for (let a = 1; a < altCount; a++) {
             const altStr = res[a]?.transcript ?? '';
-            const toks = altStr.trim().split(/\s+/).map(normalizeWord).filter(Boolean);
-            if (toks.length > 0) recentAltTokens.push(...toks);
+            const toks = tokenizeTranscript(altStr);
+            if (toks.length > 0) recentAltLists.push(toks);
           }
         }
       }
 
-      const fullTokens = primaryParts
-        .join(' ')
-        .trim()
-        .split(/\s+/)
-        .map(normalizeWord)
-        .filter(Boolean);
-
+      const fullTokens = tokenizeTranscript(primaryParts.join(' '));
       if (fullTokens.length === 0) return;
 
       const joinedNorm = fullTokens.join(' ');
@@ -247,29 +571,29 @@ export class ScriptureVoiceEngine {
         this.processedTokenCount = Math.max(0, fullTokens.length - 2);
       }
 
-      // Scan ONLY newly spoken words (plus last interim word in case speech recognition refined it)
-      // so repeated words in a verse can never falsely match earlier speech!
+      // Scan newly spoken words (plus last interim word in case speech recognition refined it)
       const scanStart = Math.max(0, this.processedTokenCount - 1);
-      let advanced = false;
-      for (let idx = scanStart; idx < fullTokens.length; idx++) {
-        if (this.matchedCount >= this.expectedWords.length) break;
-        const tok = fullTokens[idx];
-        const curExpected = this.expectedWords[this.matchedCount];
-        if (wordsMatch(tok, curExpected)) {
-          this.matchedCount++;
-          this.processedTokenCount = idx + 1;
-          advanced = true;
-        }
-      }
-      if (!advanced) {
-        this.processedTokenCount = fullTokens.length;
-      }
+      const resStep = advanceVerseTokens(
+        fullTokens,
+        this.expectedWords,
+        this.matchedCount,
+        scanStart
+      );
+      this.matchedCount = resStep.matchedCount;
+      this.processedTokenCount = resStep.processedTokenCount;
+      let advanced = resStep.advanced;
 
-      // Also check recognition alternatives for the current expected word
-      if (this.matchedCount < this.expectedWords.length && recentAltTokens.length > 0) {
-        const curExpected = this.expectedWords[this.matchedCount];
-        if (recentAltTokens.some((alt) => wordsMatch(alt, curExpected))) {
-          this.matchedCount++;
+      // Check all speech recognition alternatives for the latest segment so accent variations match too!
+      if (this.matchedCount < this.expectedWords.length && recentAltLists.length > 0) {
+        let bestAltMatched = this.matchedCount;
+        for (const altToks of recentAltLists) {
+          const altRes = advanceVerseTokens(altToks, this.expectedWords, this.matchedCount, 0);
+          if (altRes.matchedCount > bestAltMatched) {
+            bestAltMatched = altRes.matchedCount;
+          }
+        }
+        if (bestAltMatched > this.matchedCount) {
+          this.matchedCount = bestAltMatched;
           this.processedTokenCount = fullTokens.length;
           advanced = true;
         }
@@ -296,7 +620,7 @@ export class ScriptureVoiceEngine {
         this.callbacks.onStatusChange('denied');
       } else if (ev.error === 'audio-capture' || ev.error === 'aborted' || ev.error === 'network') {
         // Retry with a gentle delay if another audio focus transition occurred
-        this.scheduleRestart(Ctor, mobile, 650);
+        this.scheduleRestart(Ctor, mobile, 550);
       }
     };
 
@@ -304,7 +628,7 @@ export class ScriptureVoiceEngine {
       this.lastTranscriptNorm = '';
       this.processedTokenCount = 0;
       if (this.active) {
-        this.scheduleRestart(Ctor, mobile, mobile ? 260 : 120);
+        this.scheduleRestart(Ctor, mobile, mobile ? 180 : 100);
       }
     };
 
@@ -313,7 +637,7 @@ export class ScriptureVoiceEngine {
       rec.start();
       this.callbacks.onStatusChange('listening');
     } catch {
-      this.scheduleRestart(Ctor, mobile, 350);
+      this.scheduleRestart(Ctor, mobile, 300);
     }
   }
 
