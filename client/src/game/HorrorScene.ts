@@ -4,6 +4,7 @@ import {
   generateMap,
   gridToWorld,
   hasLineOfSight,
+  isSwimmingAt,
   isWalkable,
   worldToGrid,
 } from '@shared/mapGenerator';
@@ -29,6 +30,7 @@ import {
 import { getSculptedEntityHeadGeo, getSculptedEntityHunchGeo } from './SdfSculpt';
 import { computeGroundedFootTarget, solveSagittalLegIK } from './TwoBoneIK';
 import {
+  createFlowingRiverMaterial,
   enhanceArchitectureMaterial,
   enhanceEntityFaceMaterial,
   enhanceEntityRobeMaterial,
@@ -219,18 +221,24 @@ export class HorrorScene {
     baseScaleY: number;
     baseScaleZ: number;
     bounce: number;
-    kind: 'blood' | 'wood' | 'bone' | 'spark';
+    kind: 'blood' | 'wood' | 'bone' | 'spark' | 'water';
   }[] = [];
   private debrisMats: {
     blood: THREE.MeshStandardMaterial;
     wood: THREE.MeshStandardMaterial;
     bone: THREE.MeshStandardMaterial;
     spark: THREE.MeshBasicMaterial;
+    water: THREE.MeshStandardMaterial;
   } | null = null;
   private debrisGeos: {
     droplet: THREE.BufferGeometry;
     splinter: THREE.BufferGeometry;
   } | null = null;
+  private localWasSwimming = false;
+  private localSwimSplashTimer = 0;
+  private entityWasSwimming = false;
+  private entitySwimSplashTimer = 0;
+  private remoteSwimState = new Map<string, { wasSwim: boolean; splashT: number }>();
   // Persistent ring-buffered wet glossy blood splatter floor decals spawned on every bonk!
   private splatterPool: THREE.Mesh[] = [];
   private splatterCursor = 0;
@@ -581,6 +589,15 @@ export class HorrorScene {
       wood: new THREE.MeshStandardMaterial({ color: 0x4e3522, roughness: 0.88, metalness: 0.04 }),
       bone: new THREE.MeshStandardMaterial({ color: 0xd6cab4, roughness: 0.55, metalness: 0.08 }),
       spark: new THREE.MeshBasicMaterial({ color: 0xfde047, fog: false }),
+      water: new THREE.MeshStandardMaterial({
+        color: 0xcffafe,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 0.22,
+        roughness: 0.08,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.84,
+      }),
     };
 
     const debrisCount = this.isMobileGpu ? 28 : 48;
@@ -630,9 +647,9 @@ export class HorrorScene {
     }
   }
 
-  /** Spawns an explosive 3D rigid-body fracture burst (bonk blood + bone/spark shards, or shattering wood splinters!) */
+  /** Spawns an explosive 3D rigid-body burst (bonk blood + bone/spark shards, wood splinters, or 3D water splashes!) */
   private spawnFractureBurst(
-    kind: 'bonk_blood' | 'wood_shatter' | 'spark_burst',
+    kind: 'bonk_blood' | 'wood_shatter' | 'spark_burst' | 'water_splash' | 'water_plunge',
     x: number,
     y: number,
     z: number
@@ -649,6 +666,14 @@ export class HorrorScene {
         ? this.isMobileGpu
           ? 12
           : 20
+        : kind === 'water_plunge'
+        ? this.isMobileGpu
+          ? 10
+          : 16
+        : kind === 'water_splash'
+        ? this.isMobileGpu
+          ? 5
+          : 8
         : 8;
 
     let spawned = 0;
@@ -658,8 +683,10 @@ export class HorrorScene {
         if (pass === 0 && d.active) continue;
 
         const angle = (spawned / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.65;
-        let pKind: 'blood' | 'wood' | 'bone' | 'spark' = 'blood';
-        if (kind === 'bonk_blood') {
+        let pKind: 'blood' | 'wood' | 'bone' | 'spark' | 'water' = 'blood';
+        if (kind === 'water_splash' || kind === 'water_plunge') {
+          pKind = 'water';
+        } else if (kind === 'bonk_blood') {
           pKind = spawned % 5 === 0 ? 'bone' : spawned % 7 === 0 ? 'spark' : 'blood';
         } else if (kind === 'wood_shatter') {
           pKind = spawned % 5 === 0 ? 'spark' : 'wood';
@@ -670,25 +697,43 @@ export class HorrorScene {
         d.active = true;
         d.kind = pKind;
         d.age = 0;
-        d.maxAge = pKind === 'wood' ? 1.45 + Math.random() * 0.65 : pKind === 'spark' ? 0.45 + Math.random() * 0.25 : 0.95 + Math.random() * 0.55;
-        d.bounce = pKind === 'wood' ? 0.42 : pKind === 'blood' ? 0.22 : 0.48;
+        d.maxAge =
+          pKind === 'water'
+            ? kind === 'water_plunge'
+              ? 0.55 + Math.random() * 0.35
+              : 0.38 + Math.random() * 0.28
+            : pKind === 'wood'
+            ? 1.45 + Math.random() * 0.65
+            : pKind === 'spark'
+            ? 0.45 + Math.random() * 0.25
+            : 0.95 + Math.random() * 0.55;
+        d.bounce = pKind === 'water' ? 0.16 : pKind === 'wood' ? 0.42 : pKind === 'blood' ? 0.22 : 0.48;
 
         const spd =
-          pKind === 'spark'
+          pKind === 'water'
+            ? kind === 'water_plunge'
+              ? 1.15 + Math.random() * 1.9
+              : 0.7 + Math.random() * 1.35
+            : pKind === 'spark'
             ? 3.8 + Math.random() * 3.6
             : pKind === 'wood'
             ? 2.6 + Math.random() * 3.8
             : 1.9 + Math.random() * 3.4;
         d.vx = Math.cos(angle) * spd;
         d.vz = Math.sin(angle) * spd;
-        d.vy = (pKind === 'wood' ? 2.6 : 2.1) + Math.random() * 3.4;
+        d.vy =
+          pKind === 'water'
+            ? (kind === 'water_plunge' ? 2.4 : 1.55) + Math.random() * (kind === 'water_plunge' ? 2.1 : 1.45)
+            : (pKind === 'wood' ? 2.6 : 2.1) + Math.random() * 3.4;
         d.rx = (Math.random() - 0.5) * 14;
         d.ry = (Math.random() - 0.5) * 14;
         d.rz = (Math.random() - 0.5) * 14;
 
         d.mesh.geometry = pKind === 'wood' ? this.debrisGeos.splinter : this.debrisGeos.droplet;
         d.mesh.material =
-          pKind === 'blood'
+          pKind === 'water'
+            ? this.debrisMats.water
+            : pKind === 'blood'
             ? this.debrisMats.blood
             : pKind === 'wood'
             ? this.debrisMats.wood
@@ -696,7 +741,12 @@ export class HorrorScene {
             ? this.debrisMats.bone
             : this.debrisMats.spark;
 
-        if (pKind === 'wood') {
+        if (pKind === 'water') {
+          const s = (kind === 'water_plunge' ? 0.95 : 0.65) + Math.random() * 0.85;
+          d.baseScaleX = s;
+          d.baseScaleY = s * 1.15;
+          d.baseScaleZ = s;
+        } else if (pKind === 'wood') {
           d.baseScaleX = 0.7 + Math.random() * 0.9;
           d.baseScaleY = 0.6 + Math.random() * 0.8;
           d.baseScaleZ = 0.7 + Math.random() * 1.1;
@@ -715,7 +765,12 @@ export class HorrorScene {
           d.baseScaleZ = 0.85;
         }
 
-        d.mesh.position.set(x + (Math.random() - 0.5) * 0.35, y + (Math.random() - 0.5) * 0.3, z + (Math.random() - 0.5) * 0.35);
+        const spread = pKind === 'water' ? 0.45 : 0.35;
+        d.mesh.position.set(
+          x + (Math.random() - 0.5) * spread,
+          y + (pKind === 'water' ? Math.random() * 0.16 : (Math.random() - 0.5) * 0.3),
+          z + (Math.random() - 0.5) * spread
+        );
         d.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
         d.mesh.scale.set(d.baseScaleX, d.baseScaleY, d.baseScaleZ);
         d.mesh.visible = true;
@@ -941,8 +996,95 @@ export class HorrorScene {
     floor.receiveShadow = true;
     this.worldGroup.add(floor);
 
-    // Indoor ceiling (skip in Amusement Park so players see the open night sky & towering Ferris Wheel!)
-    if (theme !== 'amusement_park') {
+    // Indoor ceiling (Amusement Park = full open sky; Hospital & School = TWO buildings divided by an open-sky flowing river!)
+    const hasDividingRiver = theme === 'hospital' || theme === 'school';
+    if (hasDividingRiver) {
+      // North Building roof (gz = 0..14 -> z in [-70, -10]) & South Building roof (gz = 20..34 -> z in [+10, +70])
+      const wingLen = 60;
+      const ceilNorth = new THREE.Mesh(new THREE.PlaneGeometry(worldW, wingLen), ceilMat);
+      ceilNorth.rotation.x = Math.PI / 2;
+      ceilNorth.position.set(0, 3.5, -40);
+      const ceilSouth = new THREE.Mesh(new THREE.PlaneGeometry(worldW, wingLen), ceilMat);
+      ceilSouth.rotation.x = Math.PI / 2;
+      ceilSouth.position.set(0, 3.5, 40);
+      this.worldGroup.add(ceilNorth, ceilSouth);
+
+      // Architectural concrete roof parapets framing the open night sky between North & South buildings
+      const parapetMat = new THREE.MeshStandardMaterial({ color: 0x262930, roughness: 0.88, metalness: 0.12 });
+      const parapetGeo = new THREE.BoxGeometry(worldW - 4, 0.48, 0.42);
+      const paraN = new THREE.Mesh(parapetGeo, parapetMat);
+      paraN.position.set(0, 3.72, -10.05);
+      const paraS = new THREE.Mesh(parapetGeo, parapetMat);
+      paraS.position.set(0, 3.72, 10.05);
+      this.worldGroup.add(paraN, paraS);
+
+      // Pale haunting moon visible in the open night sky while crossing the dividing river!
+      const moonMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(2.6, 20, 16),
+        new THREE.MeshBasicMaterial({ color: 0xdbeafe, fog: false })
+      );
+      moonMesh.position.set(-28, 34, -14);
+      const moonHalo = new THREE.Mesh(
+        new THREE.SphereGeometry(4.4, 16, 12),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.14, fog: false, depthWrite: false })
+      );
+      moonHalo.position.copy(moonMesh.position);
+      this.worldGroup.add(moonMesh, moonHalo);
+
+      // Sunken dark riverbed silt beneath the translucent flowing water for deep teal color shading!
+      const riverSpan = worldW - 8;
+      const riverWidth = CELL_SIZE * 3.06;
+      const riverBed = new THREE.Mesh(
+        new THREE.PlaneGeometry(riverSpan, riverWidth + 0.4),
+        new THREE.MeshStandardMaterial({ color: 0x07161c, roughness: 0.96, metalness: 0.04 })
+      );
+      riverBed.rotation.x = -Math.PI / 2;
+      riverBed.position.set(0, 0.012, 0);
+      this.worldGroup.add(riverBed);
+
+      // Subdivided Animated Flowing River Shader Mesh (GPU vertex waves, center current, bank foam & character reflections!)
+      const riverMat = createFlowingRiverMaterial();
+      const riverMesh = new THREE.Mesh(new THREE.PlaneGeometry(riverSpan, riverWidth, 64, 16), riverMat);
+      riverMesh.rotation.x = -Math.PI / 2;
+      riverMesh.position.set(0, 0.24, 0);
+      this.worldGroup.add(riverMesh);
+
+      // Low weathered stone riverbank retaining curbs along both banks (gz = 15/16 & 18/19 edges)
+      const curbMat = new THREE.MeshStandardMaterial({ color: 0x31363d, roughness: 0.92, metalness: 0.08 });
+      const curbGeo = new THREE.BoxGeometry(riverSpan, 0.18, 0.36);
+      const curbN = new THREE.Mesh(curbGeo, curbMat);
+      curbN.position.set(0, 0.09, -(riverWidth / 2 + 0.12));
+      const curbS = new THREE.Mesh(curbGeo, curbMat);
+      curbS.position.set(0, 0.09, riverWidth / 2 + 0.12);
+      this.worldGroup.add(curbN, curbS);
+
+      // Warm riverside exterior doorway lanterns marking the 3 crossing exits on BOTH buildings (gx = 7, 17, 27)!
+      const lanternMetalMat = new THREE.MeshStandardMaterial({ color: 0x1e2024, roughness: 0.5, metalness: 0.78 });
+      const lanternBulbMat = new THREE.MeshBasicMaterial({ color: 0xfde68a, fog: false });
+      const lanternGlowMat = new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const doorwayGx = [7, 17, 27];
+      for (const dgx of doorwayGx) {
+        const dx = gridToWorld(dgx, 17).x;
+        for (const side of [-1, 1]) {
+          const lz = side * 10.12;
+          for (const offset of [-2.25, 2.25]) {
+            const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.32), lanternMetalMat);
+            bracket.position.set(dx + offset, 2.55, lz - side * 0.12);
+            const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), lanternBulbMat);
+            bulb.position.set(dx + offset, 2.42, lz - side * 0.22);
+            const glow = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), lanternGlowMat);
+            glow.position.copy(bulb.position);
+            this.worldGroup.add(bracket, bulb, glow);
+          }
+        }
+      }
+    } else if (theme !== 'amusement_park') {
       const ceil = new THREE.Mesh(new THREE.PlaneGeometry(worldW, worldH), ceilMat);
       ceil.rotation.x = Math.PI / 2;
       ceil.position.y = 3.5;
@@ -1725,7 +1867,8 @@ export class HorrorScene {
       );
       tube.position.set(l.x, 3.44, l.z);
       let cone: THREE.Mesh | undefined;
-      if (theme !== 'amusement_park') {
+      const inOpenRiverSky = hasDividingRiver && Math.abs(l.z) < 10.2;
+      if (theme !== 'amusement_park' && !inOpenRiverSky) {
         this.worldGroup.add(tube);
         if (!l.broken && volConeGeo && volConeAlpha && li % volStride === 0) {
           const coneMat = new THREE.MeshBasicMaterial({
@@ -3226,6 +3369,11 @@ export class HorrorScene {
       dec.visible = false;
     }
     this.splatterCursor = 0;
+    this.localWasSwimming = false;
+    this.localSwimSplashTimer = 0;
+    this.entityWasSwimming = false;
+    this.entitySwimSplashTimer = 0;
+    this.remoteSwimState.clear();
     this.prevPalletStates.clear();
     this.prevTrapStates.clear();
     this.blindCharge = 0;
@@ -3861,10 +4009,18 @@ export class HorrorScene {
       d.mesh.rotation.y += d.ry * dt;
       d.mesh.rotation.z += d.rz * dt;
 
-      const floorY = d.kind === 'wood' ? 0.025 : 0.032;
+      const floorY = d.kind === 'water' ? 0.24 : d.kind === 'wood' ? 0.025 : 0.032;
       if (d.mesh.position.y < floorY) {
         d.mesh.position.y = floorY;
-        if (Math.abs(d.vy) > 0.65) {
+        if (d.kind === 'water') {
+          // Splash droplet merges back into the flowing river surface cleanly
+          d.vy = -d.vy * d.bounce;
+          d.vx *= 0.45;
+          d.vz *= 0.45;
+          if (Math.abs(d.vy) < 0.35) {
+            d.age = Math.max(d.age, d.maxAge * 0.84);
+          }
+        } else if (Math.abs(d.vy) > 0.65) {
           d.vy = -d.vy * d.bounce;
           d.vx *= 0.65;
           d.vz *= 0.65;
@@ -3986,6 +4142,7 @@ export class HorrorScene {
       // ---- Smooth, ping-adaptive velocity-predicted Entity locomotion ----
       const cud = this.creatureMesh.userData as Record<string, number>;
       const prevCx = this.creatureMesh.position.x;
+      const prevCy = this.creatureMesh.position.y;
       const prevCz = this.creatureMesh.position.z;
       const maxLead = Math.max(0.09, Math.min(0.22, 0.07 + this.netPingMs / 950));
       const cLeadSec = Math.min(maxLead, Math.max(0, (nowMs - this.creatureNet.lastSyncMs) / 1000));
@@ -4001,7 +4158,7 @@ export class HorrorScene {
         this.creatureMesh.position.z = c.z;
       } else {
         const cLambda = Math.max(9.5, Math.min(17, 16.5 - this.netPingMs / 35));
-        this.tmpVec.set(predCx, 0, predCz);
+        this.tmpVec.set(predCx, prevCy, predCz);
         this.creatureMesh.position.lerp(this.tmpVec, Math.min(1, 1 - Math.exp(-cLambda * dt)));
       }
       const cMoved = Math.hypot(this.creatureMesh.position.x - prevCx, this.creatureMesh.position.z - prevCz);
@@ -4015,15 +4172,58 @@ export class HorrorScene {
       cud.gait = (cud.gait ?? 0) + cMoved * (c.behavior === 'chase' ? 3.1 : 3.6);
       const swing = Math.sin(cud.gait);
       const cMoving = cSpeed > 0.25;
-      // Lurching, uneven old-woman limp: a heavy dip on one step only
+
+      // Detect Entity swimming in deep river water (smooth plunge, predatory crawl & 3D water splashes!)
+      const entitySwimming = Boolean(
+        this.map && mode === 'none' && isSwimmingAt(this.map, this.creatureMesh.position.x, this.creatureMesh.position.z)
+      );
+      if (entitySwimming && !this.entityWasSwimming) {
+        this.spawnFractureBurst('water_plunge', this.creatureMesh.position.x, 0.34, this.creatureMesh.position.z);
+        soundEngine.playWaterPlunge(this.creatureMesh.position.x, this.creatureMesh.position.z);
+        this.entitySwimSplashTimer = 0.24;
+      }
+      this.entityWasSwimming = entitySwimming;
+
+      const entitySwimPhase = tSec * (c.behavior === 'chase' ? 6.2 : 3.9);
+      if (entitySwimming && cMoving) {
+        this.entitySwimSplashTimer -= dt;
+        if (this.entitySwimSplashTimer <= 0) {
+          this.entitySwimSplashTimer = c.behavior === 'chase' ? 0.34 : 0.56;
+          const fwdX = Math.sin(this.creatureMesh.rotation.y) * 0.42;
+          const fwdZ = Math.cos(this.creatureMesh.rotation.y) * 0.42;
+          this.spawnFractureBurst(
+            'water_splash',
+            this.creatureMesh.position.x + fwdX,
+            0.29,
+            this.creatureMesh.position.z + fwdZ
+          );
+        }
+      }
+
+      // Lurching, uneven old-woman limp on land vs buoyant predatory waterline in river!
       const limpDip = cMoving ? Math.max(0, Math.sin(cud.gait)) * 0.07 : 0;
       const breathe = Math.sin(tSec * (c.behavior === 'chase' ? 5.5 : 1.6)) * 0.012;
-      this.creatureMesh.position.y = mode === 'none' ? Math.abs(Math.cos(cud.gait)) * (cMoving ? 0.04 : 0) - limpDip + breathe : 0;
+      const landY = mode === 'none' ? Math.abs(Math.cos(cud.gait)) * (cMoving ? 0.04 : 0) - limpDip + breathe : 0;
+      const targetCy = entitySwimming
+        ? -0.44 + Math.sin(tSec * (c.behavior === 'chase' ? 4.4 : 2.8)) * 0.045
+        : landY;
+      this.creatureMesh.position.y = prevCy + (targetCy - prevCy) * Math.min(1, 1 - Math.exp(-8.5 * dt));
+
       const trueFormLean = trueForm;
       if (trueFormLean && mode === 'none') {
-        const targetLean = c.behavior === 'chase' ? 0.26 + Math.min(0.12, cSpeed * 0.02) : c.behavior === 'retreat' ? -0.12 : 0.1;
-        trueFormLean.rotation.x += (targetLean - trueFormLean.rotation.x) * Math.min(1, dt * 5);
-        const targetRoll = (cMoving ? Math.sin(cud.gait) * 0.07 : Math.sin(tSec * 0.7) * 0.025) + yawDiff * -0.25;
+        const targetLean = entitySwimming
+          ? cMoving
+            ? 0.46
+            : 0.28
+          : c.behavior === 'chase'
+          ? 0.26 + Math.min(0.12, cSpeed * 0.02)
+          : c.behavior === 'retreat'
+          ? -0.12
+          : 0.1;
+        trueFormLean.rotation.x += (targetLean - trueFormLean.rotation.x) * Math.min(1, dt * 6);
+        const targetRoll = entitySwimming
+          ? (cMoving ? Math.sin(entitySwimPhase) * 0.14 : Math.sin(tSec * 1.4) * 0.04) + yawDiff * -0.22
+          : (cMoving ? Math.sin(cud.gait) * 0.07 : Math.sin(tSec * 0.7) * 0.025) + yawDiff * -0.25;
         trueFormLean.rotation.z += (targetRoll - trueFormLean.rotation.z) * Math.min(1, dt * 6);
       }
 
@@ -4124,6 +4324,27 @@ export class HorrorScene {
         tHeadZ = Math.sin(tSec * 24) * 0.34;
         tJaw = 0.72;
         armLambda = 16;
+      } else if (entitySwimming) {
+        // Predatory swimming surge: sweeping claw strokes propelling her rapidly across the river while red eyes lock on prey!
+        const sw = Math.sin(entitySwimPhase);
+        const swR = Math.sin(entitySwimPhase + Math.PI * 0.9);
+        if (cMoving) {
+          tArmLX = -1.25 + sw * 0.62;
+          tArmLZ = 0.36 + Math.max(0, Math.cos(entitySwimPhase)) * 0.56;
+          tArmRX = -1.32 + swR * 0.55;
+          tArmRZ = -0.36 - Math.max(0, Math.cos(entitySwimPhase + Math.PI * 0.9)) * 0.52;
+        } else {
+          // Eerie water-treading scull
+          tArmLX = -0.82 + Math.sin(tSec * 2.6) * 0.16;
+          tArmLZ = 0.42 + Math.cos(tSec * 2.6) * 0.18;
+          tArmRX = -0.82 - Math.sin(tSec * 2.6) * 0.16;
+          tArmRZ = -0.42 - Math.cos(tSec * 2.6) * 0.18;
+        }
+        // Keep head cleanly lifted above the waterline staring forward
+        tHeadX = -0.36;
+        tHeadZ = Math.sin(entitySwimPhase * 0.5) * 0.08;
+        tJaw = c.behavior === 'chase' ? 0.5 + Math.abs(Math.sin(tSec * 10)) * 0.22 : 0.2;
+        armLambda = 11;
       } else if (c.behavior === 'break_pallet') {
         // Heavy rhythmic overhead cleaver chops smashing through a dropped wooden pallet!
         const chop = Math.sin(tSec * 12.5);
@@ -4192,26 +4413,37 @@ export class HorrorScene {
       }
       if (jaw) jaw.rotation.x = jd(jaw.rotation.x, tJaw, 12);
       if (legL && legR) {
-        // Two-Bone Analytical IK for grounded old-woman limping gait (real knee articulation, zero foot sliding!)
-        const hipH = 0.72 + (this.creatureMesh.position.y || 0);
-        if (cMoving) {
-          const strideHalf = c.behavior === 'chase' ? 0.34 : 0.22;
-          const liftL = c.behavior === 'chase' ? 0.17 : 0.11;
-          const liftR = c.behavior === 'chase' ? 0.12 : 0.07; // Asymmetric old-hag limp drag!
-          const fL = computeGroundedFootTarget(cud.gait ?? 0, strideHalf, liftL);
-          const fR = computeGroundedFootTarget((cud.gait ?? 0) + Math.PI, strideHalf, liftR);
-          const ikL = solveSagittalLegIK(fL.forward, Math.max(0.32, hipH - fL.lift), 0.36, 0.38, 1);
-          const ikR = solveSagittalLegIK(fR.forward, Math.max(0.32, hipH - fR.lift), 0.36, 0.38, 1);
-          legL.rotation.x = jd(legL.rotation.x, ikL.hipPitch, 16);
-          if (shinL) shinL.rotation.x = jd(shinL.rotation.x, ikL.kneePitch, 16);
-          legR.rotation.x = jd(legR.rotation.x, ikR.hipPitch, 16);
-          if (shinR) shinR.rotation.x = jd(shinR.rotation.x, ikR.kneePitch, 16);
+        if (entitySwimming) {
+          // Underwater propulsion flutter-kick trailing smoothly behind the Entity
+          const kickPh = entitySwimPhase * 1.85;
+          const kL = 0.45 + Math.sin(kickPh) * 0.36;
+          const kR = 0.45 - Math.sin(kickPh) * 0.36;
+          legL.rotation.x = jd(legL.rotation.x, kL, 12);
+          if (shinL) shinL.rotation.x = jd(shinL.rotation.x, 0.32 + Math.max(0, -Math.cos(kickPh)) * 0.42, 12);
+          legR.rotation.x = jd(legR.rotation.x, kR, 12);
+          if (shinR) shinR.rotation.x = jd(shinR.rotation.x, 0.32 + Math.max(0, Math.cos(kickPh)) * 0.42, 12);
         } else {
-          const ikIdle = solveSagittalLegIK(0.02, hipH, 0.36, 0.38, 1);
-          legL.rotation.x = jd(legL.rotation.x, ikIdle.hipPitch, 10);
-          if (shinL) shinL.rotation.x = jd(shinL.rotation.x, ikIdle.kneePitch, 10);
-          legR.rotation.x = jd(legR.rotation.x, ikIdle.hipPitch, 10);
-          if (shinR) shinR.rotation.x = jd(shinR.rotation.x, ikIdle.kneePitch, 10);
+          // Two-Bone Analytical IK for grounded old-woman limping gait (real knee articulation, zero foot sliding!)
+          const hipH = Math.max(0.45, 0.72 + (this.creatureMesh.position.y || 0));
+          if (cMoving) {
+            const strideHalf = c.behavior === 'chase' ? 0.34 : 0.22;
+            const liftL = c.behavior === 'chase' ? 0.17 : 0.11;
+            const liftR = c.behavior === 'chase' ? 0.12 : 0.07; // Asymmetric old-hag limp drag!
+            const fL = computeGroundedFootTarget(cud.gait ?? 0, strideHalf, liftL);
+            const fR = computeGroundedFootTarget((cud.gait ?? 0) + Math.PI, strideHalf, liftR);
+            const ikL = solveSagittalLegIK(fL.forward, Math.max(0.32, hipH - fL.lift), 0.36, 0.38, 1);
+            const ikR = solveSagittalLegIK(fR.forward, Math.max(0.32, hipH - fR.lift), 0.36, 0.38, 1);
+            legL.rotation.x = jd(legL.rotation.x, ikL.hipPitch, 16);
+            if (shinL) shinL.rotation.x = jd(shinL.rotation.x, ikL.kneePitch, 16);
+            legR.rotation.x = jd(legR.rotation.x, ikR.hipPitch, 16);
+            if (shinR) shinR.rotation.x = jd(shinR.rotation.x, ikR.kneePitch, 16);
+          } else {
+            const ikIdle = solveSagittalLegIK(0.02, hipH, 0.36, 0.38, 1);
+            legL.rotation.x = jd(legL.rotation.x, ikIdle.hipPitch, 10);
+            if (shinL) shinL.rotation.x = jd(shinL.rotation.x, ikIdle.kneePitch, 10);
+            legR.rotation.x = jd(legR.rotation.x, ikIdle.hipPitch, 10);
+            if (shinR) shinR.rotation.x = jd(shinR.rotation.x, ikIdle.kneePitch, 10);
+          }
         }
       }
     }
@@ -4345,6 +4577,29 @@ export class HorrorScene {
       const instSpeed = dt > 0.001 ? Math.hypot(entry.group.position.x - prevX, entry.group.position.z - prevZ) / dt : 0;
       entry.smoothSpeed += (instSpeed - entry.smoothSpeed) * Math.min(1, dt * 10);
 
+      const remoteSwimming = Boolean(
+        this.map && p.status === 'alive' && isSwimmingAt(this.map, entry.group.position.x, entry.group.position.z)
+      );
+      let rSwim = this.remoteSwimState.get(p.id);
+      if (!rSwim) {
+        rSwim = { wasSwim: false, splashT: 0 };
+        this.remoteSwimState.set(p.id, rSwim);
+      }
+      if (remoteSwimming && !rSwim.wasSwim) {
+        this.spawnFractureBurst('water_plunge', entry.group.position.x, 0.32, entry.group.position.z);
+        soundEngine.playWaterPlunge(entry.group.position.x, entry.group.position.z);
+        rSwim.splashT = 0.32;
+      }
+      rSwim.wasSwim = remoteSwimming;
+      if (remoteSwimming && entry.smoothSpeed > 0.35) {
+        rSwim.splashT -= dt;
+        if (rSwim.splashT <= 0) {
+          rSwim.splashT = p.isRunning ? 0.44 : 0.62;
+          this.spawnFractureBurst('water_splash', entry.group.position.x, 0.28, entry.group.position.z);
+          soundEngine.playSwimStroke(false, entry.group.position.x, entry.group.position.z);
+        }
+      }
+
       animateSurvivorRig(
         entry.group,
         {
@@ -4355,6 +4610,7 @@ export class HorrorScene {
           isDazed: p.dazedTimer > 0,
           isDowned: p.status === 'downed',
           isChaired: p.status === 'chaired',
+          isSwimming: remoteSwimming,
           isChanneling: Boolean(p.actionLabel) && !remoteTyping && entry.smoothSpeed < 0.35,
           isTypingNumpad: remoteTyping && entry.smoothSpeed < 0.45,
           isCastingSkill: this.skillCastTimers.has(p.id),
@@ -4890,10 +5146,24 @@ export class HorrorScene {
       !isDowned &&
       ((hasHitAdrenaline && isMoving && !isCrouching) || (wantsRun && !this.isExhausted && this.stamina > 2));
 
-    // Terrain slowdown + Role speed + Post-1st-bonk Adrenaline (+55%) + Support Speed Boost (+34%) + Support Aura (+6%)
+    // Terrain slowdown + Role speed + Post-1st-bonk Adrenaline (+48%) + Support Speed Boost (+26%) + Support Aura (+6%)
     const { gx: curGx, gz: curGz } = worldToGrid(this.pos.x, this.pos.z);
     const currentSurface: SurfaceType = this.map.surfaces[curGz]?.[curGx] ?? 'concrete';
-    const terrainMult = currentSurface === 'mud' ? 0.70 : currentSurface === 'water' ? 0.78 : 1.0;
+    const localSwimming = !isDowned && isSwimmingAt(this.map, this.pos.x, this.pos.z);
+    const terrainMult = localSwimming
+      ? 0.56
+      : currentSurface === 'mud'
+      ? 0.70
+      : currentSurface === 'water'
+      ? 0.78
+      : 1.0;
+
+    if (localSwimming && !this.localWasSwimming) {
+      this.spawnFractureBurst('water_plunge', this.pos.x, 0.34, this.pos.z);
+      soundEngine.playWaterPlunge();
+      this.localSwimSplashTimer = 0.28;
+    }
+    this.localWasSwimming = localSwimming;
 
     let supportAura = 1.0;
     for (const ally of this.roomState.players) {
@@ -4909,7 +5179,7 @@ export class HorrorScene {
     const roleMult = SURVIVOR_ROLES[local.role]?.sprintSpeedMult ?? 1.0;
     const hitBoost = hasHitAdrenaline ? 1.48 : 1.0;
     const speedBoost = local.speedBoostTimer > 0 ? 1.26 : 1.0;
-    const baseSpeed = isDowned ? 0.95 : isCrouching ? 1.65 : isRunning ? 4.3 * roleMult : 2.95;
+    const baseSpeed = isDowned ? 0.95 : isCrouching && !localSwimming ? 1.65 : isRunning ? 4.3 * roleMult : 2.95;
     const speed = baseSpeed * hitBoost * speedBoost * supportAura * terrainMult;
 
     // Kinetic FOV kick: widens strongly during Post-1st-Bonk Adrenaline burst (83°) & Support Speed Boost (80°)!
@@ -4919,7 +5189,7 @@ export class HorrorScene {
       this.camera.updateProjectionMatrix();
     }
 
-    const targetEyeY = isDowned ? 0.55 : isCrouching ? 1.12 : 1.65;
+    const targetEyeY = isDowned ? 0.55 : localSwimming ? 1.26 : isCrouching ? 1.12 : 1.65;
     this.currentEyeHeight += (targetEyeY - this.currentEyeHeight) * Math.min(1, dt * 10);
 
     // Smooth damped velocity, analog joystick speed scaling & athletic turn banking!
@@ -4942,8 +5212,17 @@ export class HorrorScene {
       turnDiff = diff;
       this.characterYaw += diff * Math.min(1, dt * 12);
 
-      this.headBobPhase += dt * (isCrouching ? 5 : isRunning ? 13 : 8.5) * terrainMult * analogScale;
-      if (!isCrouching) {
+      this.headBobPhase += dt * (localSwimming ? 4.8 : isCrouching ? 5 : isRunning ? 13 : 8.5) * terrainMult * analogScale;
+      if (localSwimming) {
+        this.localSwimSplashTimer -= dt;
+        if (this.localSwimSplashTimer <= 0) {
+          this.localSwimSplashTimer = isRunning ? 0.42 : 0.6;
+          soundEngine.playSwimStroke(false);
+          const armFwdX = -Math.sin(this.characterYaw) * 0.35;
+          const armFwdZ = -Math.cos(this.characterYaw) * 0.35;
+          this.spawnFractureBurst('water_splash', this.pos.x + armFwdX, 0.28, this.pos.z + armFwdZ);
+        }
+      } else if (!isCrouching) {
         this.footstepTimer -= dt;
         if (this.footstepTimer <= 0) {
           this.footstepTimer = (isRunning ? 0.32 : 0.48) / terrainMult;
@@ -4995,18 +5274,19 @@ export class HorrorScene {
       this.localPlayerMesh.rotation.y = this.characterYaw;
       if (this.localNameplate) {
         this.localNameplate.visible = true;
-        this.localNameplate.position.y = isDowned ? 0.96 : 2.08;
+        this.localNameplate.position.y = isDowned ? 0.96 : localSwimming ? 1.62 : 2.08;
       }
       animateSurvivorRig(
         this.localPlayerMesh,
         {
           speed: curSpeed,
           isRunning,
-          isCrouching,
+          isCrouching: isCrouching && !localSwimming,
           isInjured: local.hearts <= 0.5 && !isDowned,
           isDazed: local.dazedTimer > 0,
           isDowned,
           isChaired: false,
+          isSwimming: localSwimming,
           isChanneling: Boolean(local.actionLabel) && !localTypingNumpad && curSpeed < 0.25,
           isTypingNumpad: localTypingNumpad && curSpeed < 0.45,
           isCastingSkill: this.skillCastTimers.has(local.id),

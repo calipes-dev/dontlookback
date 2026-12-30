@@ -74,94 +74,230 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
   }
 
   const rooms: RoomRect[] = [];
+  const hasDividingRiver = theme === 'hospital' || theme === 'school';
 
-  // Carve 14-18 non-overlapping rooms (35x35 map for 1v4 chases & kiting!)
-  for (let attempt = 0; attempt < 260 && rooms.length < 18; attempt++) {
-    const rw = 4 + Math.floor(rng() * 3); // 4..6
-    const rh = 4 + Math.floor(rng() * 3); // 4..6
-    const rx = 1 + Math.floor(rng() * (GRID_WIDTH - rw - 2));
-    const rz = 1 + Math.floor(rng() * (GRID_HEIGHT - rh - 2));
+  if (hasDividingRiver) {
+    // ---- TWO-BUILDING COMPLEX DIVIDED BY AN OPEN-AIR FLOWING RIVER (gz = 16..18) ----
+    // North Building (Wing A): gz = 1..14 | South Building (Wing B): gz = 20..33
+    // Riverbanks: gz = 15 (north bank) & gz = 19 (south bank) | Flowing River: gz = 16, 17, 18
+    const carveWingRooms = (zMin: number, zMax: number, targetCount: number) => {
+      const wingRooms: RoomRect[] = [];
+      for (let attempt = 0; attempt < 220 && wingRooms.length < targetCount; attempt++) {
+        const rw = 4 + Math.floor(rng() * 3); // 4..6
+        const rh = 4 + Math.floor(rng() * 2); // 4..5
+        const rx = 1 + Math.floor(rng() * (GRID_WIDTH - rw - 2));
+        const rz = zMin + Math.floor(rng() * Math.max(1, zMax - zMin - rh + 1));
 
-    let overlaps = false;
-    for (const r of rooms) {
-      if (
-        rx <= r.x + r.w + 1 &&
-        rx + rw + 1 >= r.x &&
-        rz <= r.z + r.h + 1 &&
-        rz + rh + 1 >= r.z
-      ) {
-        overlaps = true;
-        break;
-      }
-    }
-    if (overlaps) continue;
-
-    const surface = themeSurfaces[theme][Math.floor(rng() * themeSurfaces[theme].length)];
-    for (let z = rz; z < rz + rh; z++) {
-      for (let x = rx; x < rx + rw; x++) {
-        grid[z][x] = 'floor';
-        surfaces[z][x] = surface;
-      }
-    }
-
-    rooms.push({
-      x: rx,
-      z: rz,
-      w: rw,
-      h: rh,
-      cx: Math.floor(rx + rw / 2),
-      cz: Math.floor(rz + rh / 2),
-    });
-  }
-
-  // Fallback if too few rooms
-  if (rooms.length < 6) {
-    for (let z = 2; z < GRID_HEIGHT - 4; z += 6) {
-      for (let x = 2; x < GRID_WIDTH - 4; x += 6) {
-        for (let dz = 0; dz < 4; dz++) {
-          for (let dx = 0; dx < 4; dx++) {
-            grid[z + dz][x + dx] = 'floor';
+        let overlaps = false;
+        for (const r of wingRooms) {
+          if (
+            rx <= r.x + r.w + 1 &&
+            rx + rw + 1 >= r.x &&
+            rz <= r.z + r.h + 1 &&
+            rz + rh + 1 >= r.z
+          ) {
+            overlaps = true;
+            break;
           }
         }
-        rooms.push({ x, z, w: 4, h: 4, cx: x + 2, cz: z + 2 });
+        if (overlaps) continue;
+
+        const surface = themeSurfaces[theme][Math.floor(rng() * themeSurfaces[theme].length)];
+        for (let z = rz; z < rz + rh; z++) {
+          for (let x = rx; x < rx + rw; x++) {
+            grid[z][x] = 'floor';
+            surfaces[z][x] = surface;
+          }
+        }
+        const rect: RoomRect = {
+          x: rx,
+          z: rz,
+          w: rw,
+          h: rh,
+          cx: Math.floor(rx + rw / 2),
+          cz: Math.floor(rz + rh / 2),
+        };
+        wingRooms.push(rect);
+        rooms.push(rect);
+      }
+      // Guarantee at least 3 rooms per building wing
+      if (wingRooms.length < 3) {
+        const xs = [3, 15, 27];
+        for (const x of xs) {
+          const z = zMin + 3;
+          for (let dz = 0; dz < 4; dz++) {
+            for (let dx = 0; dx < 4; dx++) {
+              grid[z + dz][x + dx] = 'floor';
+            }
+          }
+          const rect = { x, z, w: 4, h: 4, cx: x + 2, cz: z + 2 };
+          wingRooms.push(rect);
+          rooms.push(rect);
+        }
+      }
+      return wingRooms;
+    };
+
+    const northWing = carveWingRooms(1, 13, 8);
+    const southWing = carveWingRooms(21, 33, 8);
+
+    // Paint the open outdoor riverbanks (gz = 15, 19) & wide flowing swimmable River (gz = 16..18)!
+    for (let gx = 1; gx < GRID_WIDTH - 1; gx++) {
+      grid[15][gx] = 'floor';
+      surfaces[15][gx] = 'concrete';
+      grid[19][gx] = 'floor';
+      surfaces[19][gx] = 'concrete';
+      for (let gz = 16; gz <= 18; gz++) {
+        grid[gz][gx] = 'floor';
+        surfaces[gz][gx] = 'river';
       }
     }
-  }
 
-  const carveCorridor = (x1: number, z1: number, x2: number, z2: number) => {
-    let x = x1;
-    let z = z1;
-    const horizFirst = rng() > 0.5;
-    if (horizFirst) {
+    const carveWingCorridor = (x1: number, z1: number, x2: number, z2: number) => {
+      let x = x1;
+      let z = z1;
       while (x !== x2) {
-        grid[z][x] = 'floor';
+        if (z < 15 || z > 19) grid[z][x] = 'floor';
         x += x < x2 ? 1 : -1;
       }
       while (z !== z2) {
-        grid[z][x] = 'floor';
+        if (z < 15 || z > 19) grid[z][x] = 'floor';
         z += z < z2 ? 1 : -1;
       }
-    } else {
-      while (z !== z2) {
-        grid[z][x] = 'floor';
-        z += z < z2 ? 1 : -1;
+      grid[z2][x2] = 'floor';
+    };
+
+    // Connect rooms inside North Building & inside South Building independently
+    for (let i = 1; i < northWing.length; i++) {
+      carveWingCorridor(northWing[i - 1].cx, northWing[i - 1].cz, northWing[i].cx, northWing[i].cz);
+    }
+    if (northWing.length >= 4) {
+      carveWingCorridor(northWing[0].cx, northWing[0].cz, northWing[northWing.length - 1].cx, northWing[northWing.length - 1].cz);
+    }
+    for (let i = 1; i < southWing.length; i++) {
+      carveWingCorridor(southWing[i - 1].cx, southWing[i - 1].cz, southWing[i].cx, southWing[i].cz);
+    }
+    if (southWing.length >= 4) {
+      carveWingCorridor(southWing[0].cx, southWing[0].cz, southWing[southWing.length - 1].cx, southWing[southWing.length - 1].cz);
+    }
+
+    // Carve 3 riverside building exits on EACH building so players exit Building A, swim the river, and enter Building B!
+    const connectBuildingToBank = (wing: RoomRect[], bankZ: number) => {
+      const targetCols = [7, 17, 27];
+      for (const tx of targetCols) {
+        let nearest = wing[0];
+        let bestD = Infinity;
+        for (const r of wing) {
+          const d = Math.abs(r.cx - tx) + Math.abs(r.cz - bankZ);
+          if (d < bestD) {
+            bestD = d;
+            nearest = r;
+          }
+        }
+        let x = nearest.cx;
+        let z = nearest.cz;
+        while (x !== tx) {
+          grid[z][x] = 'floor';
+          x += x < tx ? 1 : -1;
+        }
+        while (z !== bankZ) {
+          grid[z][x] = 'floor';
+          z += z < bankZ ? 1 : -1;
+        }
+        grid[bankZ][tx] = 'floor';
       }
-      while (x !== x2) {
-        grid[z][x] = 'floor';
-        x += x < x2 ? 1 : -1;
+    };
+    connectBuildingToBank(northWing, 15);
+    connectBuildingToBank(southWing, 19);
+  } else {
+    // Carve 14-18 non-overlapping rooms (35x35 map for 1v4 chases & kiting!)
+    for (let attempt = 0; attempt < 260 && rooms.length < 18; attempt++) {
+      const rw = 4 + Math.floor(rng() * 3); // 4..6
+      const rh = 4 + Math.floor(rng() * 3); // 4..6
+      const rx = 1 + Math.floor(rng() * (GRID_WIDTH - rw - 2));
+      const rz = 1 + Math.floor(rng() * (GRID_HEIGHT - rh - 2));
+
+      let overlaps = false;
+      for (const r of rooms) {
+        if (
+          rx <= r.x + r.w + 1 &&
+          rx + rw + 1 >= r.x &&
+          rz <= r.z + r.h + 1 &&
+          rz + rh + 1 >= r.z
+        ) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+
+      const surface = themeSurfaces[theme][Math.floor(rng() * themeSurfaces[theme].length)];
+      for (let z = rz; z < rz + rh; z++) {
+        for (let x = rx; x < rx + rw; x++) {
+          grid[z][x] = 'floor';
+          surfaces[z][x] = surface;
+        }
+      }
+
+      rooms.push({
+        x: rx,
+        z: rz,
+        w: rw,
+        h: rh,
+        cx: Math.floor(rx + rw / 2),
+        cz: Math.floor(rz + rh / 2),
+      });
+    }
+
+    // Fallback if too few rooms
+    if (rooms.length < 6) {
+      for (let z = 2; z < GRID_HEIGHT - 4; z += 6) {
+        for (let x = 2; x < GRID_WIDTH - 4; x += 6) {
+          for (let dz = 0; dz < 4; dz++) {
+            for (let dx = 0; dx < 4; dx++) {
+              grid[z + dz][x + dx] = 'floor';
+            }
+          }
+          rooms.push({ x, z, w: 4, h: 4, cx: x + 2, cz: z + 2 });
+        }
       }
     }
-    grid[z2][x2] = 'floor';
-  };
 
-  // Connect all rooms + extra kiting loops
-  for (let i = 1; i < rooms.length; i++) {
-    carveCorridor(rooms[i - 1].cx, rooms[i - 1].cz, rooms[i].cx, rooms[i].cz);
-  }
-  if (rooms.length >= 6) {
-    carveCorridor(rooms[0].cx, rooms[0].cz, rooms[rooms.length - 1].cx, rooms[rooms.length - 1].cz);
-    carveCorridor(rooms[1].cx, rooms[1].cz, rooms[Math.floor(rooms.length / 2)].cx, rooms[Math.floor(rooms.length / 2)].cz);
-    carveCorridor(rooms[2].cx, rooms[2].cz, rooms[rooms.length - 2].cx, rooms[rooms.length - 2].cz);
+    const carveCorridor = (x1: number, z1: number, x2: number, z2: number) => {
+      let x = x1;
+      let z = z1;
+      const horizFirst = rng() > 0.5;
+      if (horizFirst) {
+        while (x !== x2) {
+          grid[z][x] = 'floor';
+          x += x < x2 ? 1 : -1;
+        }
+        while (z !== z2) {
+          grid[z][x] = 'floor';
+          z += z < z2 ? 1 : -1;
+        }
+      } else {
+        while (z !== z2) {
+          grid[z][x] = 'floor';
+          z += z < z2 ? 1 : -1;
+        }
+        while (x !== x2) {
+          grid[z][x] = 'floor';
+          x += x < x2 ? 1 : -1;
+        }
+      }
+      grid[z2][x2] = 'floor';
+    };
+
+    // Connect all rooms + extra kiting loops
+    for (let i = 1; i < rooms.length; i++) {
+      carveCorridor(rooms[i - 1].cx, rooms[i - 1].cz, rooms[i].cx, rooms[i].cz);
+    }
+    if (rooms.length >= 6) {
+      carveCorridor(rooms[0].cx, rooms[0].cz, rooms[rooms.length - 1].cx, rooms[rooms.length - 1].cz);
+      carveCorridor(rooms[1].cx, rooms[1].cz, rooms[Math.floor(rooms.length / 2)].cx, rooms[Math.floor(rooms.length / 2)].cz);
+      carveCorridor(rooms[2].cx, rooms[2].cz, rooms[rooms.length - 2].cx, rooms[rooms.length - 2].cz);
+    }
   }
 
   const cellCenter = (gx: number, gz: number) => ({
@@ -169,7 +305,7 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
     z: (gz - GRID_HEIGHT / 2 + 0.5) * CELL_SIZE,
   });
 
-  // Pick Start Room, 2 Opposite Exit Gates, and Far Hunter Spawn Room
+  // Pick Start Room, 2 Opposite Exit Gates, and Far Hunter Spawn Room (in opposite building when river divides!)
   const startRoom = rooms[0];
   let gate1Room = rooms[rooms.length - 1];
   let bestDist1 = -1;
@@ -192,7 +328,7 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
     }
   }
 
-  // Spawn Entity at the FARTHEST possible room away from the Survivors' startRoom!
+  // Spawn Entity at the FARTHEST possible room away from the Survivors' startRoom (always across the river!)
   let creatureRoom = rooms[rooms.length - 1];
   let maxDistFromStart = -1;
   for (const r of rooms) {
@@ -255,6 +391,7 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
   const tryPlaceDoor = (gx: number, gz: number) => {
     if (gx < 1 || gx >= GRID_WIDTH - 1 || gz < 1 || gz >= GRID_HEIGHT - 1) return;
     if (grid[gz][gx] !== 'floor') return;
+    if (hasDividingRiver && gz >= 15 && gz <= 19) return;
     if (gx === startRoom.cx && gz === startRoom.cz) return;
     const nearKey = [
       `${gx},${gz}`,
@@ -365,8 +502,12 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
   // ---- 7 CURSED SHRINES (Ciphers: Survivors must cleanse 5 of 7 to power both Exit Gates!) ----
   const shrines: ShrineData[] = [];
   const shrineRooms = rooms.filter((r) => r !== gate1Room && r !== gate2Room);
-  for (let i = 0; i < shrineRooms.length && shrines.length < 7; i++) {
-    const r = shrineRooms[(i * 2) % shrineRooms.length];
+  const orderedShrineRooms = [
+    ...shrineRooms.filter((_, idx) => idx % 2 === 0),
+    ...shrineRooms.filter((_, idx) => idx % 2 === 1),
+  ];
+  for (const r of orderedShrineRooms) {
+    if (shrines.length >= 7) break;
     const c = cellCenter(r.cx, r.cz);
     if (shrines.some((s) => Math.hypot(s.x - c.x, s.z - c.z) < 6)) continue;
     shrines.push({
@@ -380,9 +521,12 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
 
   // ---- 8 BLOOD CHAIRS (Rocket Chairs for chairing downed Survivors!) ----
   const chairs: ChairData[] = [];
-  for (let i = 0; i < rooms.length && chairs.length < 8; i++) {
-    const r = rooms[(i * 2 + 1) % rooms.length];
-    if (r === gate1Room || r === gate2Room) continue;
+  const orderedChairRooms = [
+    ...shrineRooms.filter((_, idx) => idx % 2 === 1),
+    ...shrineRooms.filter((_, idx) => idx % 2 === 0),
+  ];
+  for (const r of orderedChairRooms) {
+    if (chairs.length >= 8) break;
     const southZ = (r.z + r.h - 1 - GRID_HEIGHT / 2 + 0.5) * CELL_SIZE;
     const c = cellCenter(r.cx, r.cz);
     if (chairs.some((ch) => Math.hypot(ch.x - c.x, ch.z - southZ) < 6)) continue;
@@ -399,6 +543,7 @@ export function generateMap(seed: number, theme: LocationTheme): GeneratedMap {
   const pallets: PalletData[] = [];
   const corridorCells: { gx: number; gz: number; isNs: boolean }[] = [];
   for (let gz = 2; gz < GRID_HEIGHT - 2; gz++) {
+    if (hasDividingRiver && gz >= 15 && gz <= 19) continue;
     for (let gx = 2; gx < GRID_WIDTH - 2; gx++) {
       if (grid[gz][gx] !== 'floor' || doorOccupied.has(`${gx},${gz}`)) continue;
       const n = grid[gz - 1][gx] !== 'wall';
@@ -546,9 +691,8 @@ function generateAmusementParkMap(seed: number): GeneratedMap {
         if (isBridgeCol(gx)) {
           surfaces[gz][gx] = 'wood';
         } else {
-          // Deep river water acts as natural outdoor barrier except at the 3 bridges!
-          surfaces[gz][gx] = 'water';
-          if (gz === 17) grid[gz][gx] = 'wall';
+          // Swimmable deep flowing river water alongside the 3 wooden footbridges!
+          surfaces[gz][gx] = 'river';
         }
       } else {
         // Midway stone paths along central avenues, natural mud & shallow puddles on grass
@@ -824,4 +968,11 @@ export function hasLineOfSight(
     if (!isWalkable(map, x, z, 0.08, doors)) return false;
   }
   return true;
+}
+
+/** Returns true when world position (x, z) is inside deep swimmable flowing river water */
+export function isSwimmingAt(map: GeneratedMap, x: number, z: number): boolean {
+  const { gx, gz } = worldToGrid(x, z);
+  if (gx < 0 || gx >= map.gridWidth || gz < 0 || gz >= map.gridHeight) return false;
+  return map.surfaces[gz]?.[gx] === 'river';
 }

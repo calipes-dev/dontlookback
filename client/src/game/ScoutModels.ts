@@ -453,25 +453,6 @@ export function buildScoutOwlRig(): THREE.Group {
   };
   bodyPivot.add(buildTalonLeg(-1), buildTalonLeg(1));
 
-  // Subtle eerie crimson spotting ring (appears only when locking onto a survivor!)
-  const spotRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.28, 0.42, 20),
-    new THREE.MeshBasicMaterial({
-      color: 0xff1e2d,
-      transparent: true,
-      opacity: 0.55,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-    })
-  );
-  spotRing.name = 'spotRing';
-  spotRing.rotation.x = -Math.PI / 2;
-  spotRing.position.y = 0.08;
-  spotRing.visible = false;
-  root.add(spotRing);
-
   // Dynamic altitude-responsive ground shadow disc (kept positioned at world y=0.025 in HorrorScene)
   const groundShadow = createGroundShadowDisc();
   root.userData.groundShadow = groundShadow;
@@ -649,24 +630,6 @@ export function buildScoutBatRig(): THREE.Group {
   legR.position.x = 0.05;
   bodyPivot.add(legL, legR);
 
-  const spotRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.24, 0.36, 18),
-    new THREE.MeshBasicMaterial({
-      color: 0xff1e2d,
-      transparent: true,
-      opacity: 0.58,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-    })
-  );
-  spotRing.name = 'spotRing';
-  spotRing.rotation.x = -Math.PI / 2;
-  spotRing.position.y = 0.06;
-  spotRing.visible = false;
-  root.add(spotRing);
-
   root.userData.groundShadow = createGroundShadowDisc();
   root.userData.eyeHaloMat = eyeHaloMat;
   return root;
@@ -686,7 +649,7 @@ export interface ScoutAnimParams {
 /**
  * Realistic Procedural Flight & Hop Animation Controller for the Entity's Owl & Bat:
  * - Flying: multi-joint curved avian wingbeats with outer-wing flex lag + periodic soaring glides!
- * - Spotting: fierce predatory hover with flaring glowing crimson eyes & pulsing spot ring!
+ * - Spotting: fierce predatory hover with flaring glowing crimson eyes!
  * - Hopping: folded wings + spring-loaded parabolic ground hops + uncanny owl head-swivel scans!
  */
 export function animateScoutRig(rig: THREE.Group, p: ScoutAnimParams, dt: number): void {
@@ -701,7 +664,6 @@ export function animateScoutRig(rig: THREE.Group, p: ScoutAnimParams, dt: number
         tail?: THREE.Object3D;
         legL?: THREE.Object3D;
         legR?: THREE.Object3D;
-        spotRing?: THREE.Object3D;
       }
     | undefined;
   if (!j) {
@@ -715,12 +677,11 @@ export function animateScoutRig(rig: THREE.Group, p: ScoutAnimParams, dt: number
       tail: rig.getObjectByName('tailGroup'),
       legL: rig.getObjectByName('legL'),
       legR: rig.getObjectByName('legR'),
-      spotRing: rig.getObjectByName('spotRing'),
     };
     rig.userData.joints = j;
   }
 
-  const { body, head, wingL, outerWingL, wingR, outerWingR, tail, legL, legR, spotRing } = j;
+  const { body, head, wingL, outerWingL, wingR, outerWingR, tail, legL, legR } = j;
   if (!body) return;
 
   const isOwl = (rig.userData.kind as ScoutFamiliarKind) === 'owl';
@@ -732,15 +693,6 @@ export function animateScoutRig(rig: THREE.Group, p: ScoutAnimParams, dt: number
   if (eyeHaloMat) {
     const pulse = isSpotting ? 0.72 + Math.sin(p.time * 16) * 0.24 : 0.42 + Math.sin(p.time * 4.5) * 0.1;
     eyeHaloMat.opacity = pulse;
-  }
-
-  if (spotRing) {
-    spotRing.visible = isSpotting;
-    if (isSpotting) {
-      const s = 1.0 + Math.sin(p.time * 10) * 0.2;
-      spotRing.scale.set(s, s, 1);
-      spotRing.rotation.z += dt * 4.5;
-    }
   }
 
   let bodyY = isOwl ? 0.36 : 0.24;

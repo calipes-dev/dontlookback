@@ -17,7 +17,7 @@ export interface GameSettings extends AudioSettings {
 }
 
 export type CellType = 'wall' | 'floor' | 'exit';
-export type SurfaceType = 'concrete' | 'tile' | 'wood' | 'metal' | 'grass' | 'mud' | 'water';
+export type SurfaceType = 'concrete' | 'tile' | 'wood' | 'metal' | 'grass' | 'mud' | 'water' | 'river';
 
 export interface DoorData {
   id: string;

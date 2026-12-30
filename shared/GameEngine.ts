@@ -4,6 +4,7 @@ import {
   generateMap,
   gridToWorld,
   hasLineOfSight,
+  isSwimmingAt,
   isWalkable,
 } from './mapGenerator.js';
 import { findGridPath, GridPoint } from './pathfinding.js';
@@ -2135,7 +2136,7 @@ export class GameEngine {
       const canSee =
         d < effectiveRange &&
         hasLineOfSight(this.map, this.scout.x, this.scout.z, p.x, p.z, this.doors);
-      if ((canSee || d < 5.5) && d < seenDist) {
+      if (canSee && d < seenDist) {
         seenDist = d;
         seenSurvivor = p;
       }
@@ -2144,7 +2145,7 @@ export class GameEngine {
     if (seenSurvivor) {
       const prevSpotted = this.scout.spottedPlayerId;
       this.scout.spottedPlayerId = seenSurvivor.id;
-      this.scout.spotTimer = 4.8;
+      this.scout.spotTimer = 2.0;
       this.scout.behavior = 'spotting';
       this.scoutHopTimer = 0;
 
@@ -2174,9 +2175,9 @@ export class GameEngine {
       return;
     }
 
-    // Countdown spot lock if survivor broke LOS or hid
+    // Quickly drop spot lock once the survivor breaks line-of-sight or hides!
     if (this.scout.spotTimer > 0) {
-      this.scout.spotTimer = Math.max(0, this.scout.spotTimer - dt);
+      this.scout.spotTimer = Math.max(0, this.scout.spotTimer - dt * 3.0);
       if (this.scout.spotTimer <= 0) {
         this.scout.spottedPlayerId = null;
         this.scout.behavior = 'flying';
@@ -2460,7 +2461,8 @@ export class GameEngine {
       if (hasLos && d < 14.5) {
         anySurvivorSeesEntity = true;
       }
-      if (hasLos || scoutSees || d < 4.8) {
+      // Strict vision-only chasing: Entity NEVER chases through walls or without direct Entity/Scout sight!
+      if (hasLos || scoutSees) {
         let score = d;
         // Scout shared-vision link ("Entity's Eyes"): strongly prioritizes the scout-spotted survivor!
         if (scoutSees) score -= 5.0;
@@ -2591,16 +2593,23 @@ export class GameEngine {
       return;
     }
 
-    // Lost line of sight during chase -> investigate last seen spot AND check nearby hiding spots!
+    // Lost visual contact -> immediately drop 'chase' into 'search' (NEVER chases without character vision!)
     if (this.creature.behavior === 'chase') {
+      this.chaseDuration = 0;
+      this.creature.targetPlayerId = null;
+      this.creature.behavior = 'search';
+      this.timeSinceLastSeen = 0;
+    }
+
+    if (this.creature.behavior === 'search' && this.lastSeenPos && this.guardingShrineTimer <= 0) {
       this.timeSinceLastSeen += dt;
-      if (this.lastSeenPos && this.timeSinceLastSeen < 5.5) {
+      if (this.timeSinceLastSeen < 3.6) {
         const distLast = Math.hypot(this.lastSeenPos.x - this.creature.x, this.lastSeenPos.z - this.creature.z);
         if (distLast < 2.2) {
           const nearbyHidden = this.hidingSpots.find(
             (s) =>
               s.occupantId !== null &&
-              Math.hypot(s.x - this.lastSeenPos!.x, s.z - this.lastSeenPos!.z) < 6.5
+              Math.hypot(s.x - this.lastSeenPos!.x, s.z - this.lastSeenPos!.z) < 5.5
           );
           if (nearbyHidden) {
             this.witnessedHidingSpotId = nearbyHidden.id;
@@ -2608,14 +2617,20 @@ export class GameEngine {
             this.creature.behavior = 'investigate';
             return;
           }
+          this.lastSeenPos = null;
+          this.creature.behavior = 'patrol';
+          this.targetPos = this.pickShrineToGuard(now);
+        } else {
+          const searchSpeed = this.getEntityPhaseStats().patrol + 0.25;
+          this.creature.speed = searchSpeed;
+          this.moveCreaturePath(this.lastSeenPos.x, this.lastSeenPos.z, searchSpeed, dt, now, true);
+          return;
         }
-        this.moveCreaturePath(this.lastSeenPos.x, this.lastSeenPos.z, 3.6, dt, now, true);
-        return;
+      } else {
+        this.lastSeenPos = null;
+        this.creature.behavior = 'patrol';
+        this.targetPos = this.pickShrineToGuard(now);
       }
-      this.chaseDuration = 0;
-      this.creature.behavior = 'patrol';
-      this.creature.targetPlayerId = null;
-      this.targetPos = this.pickShrineToGuard(now);
     }
 
     // Smarter Enemy AI: Continuously detect anyone actively decoding a Shrine OR unlocking a powered Exit Gate!
@@ -2832,7 +2847,9 @@ export class GameEngine {
 
     const nx = dx / dist;
     const nz = dz / dist;
-    const step = Math.min(dist, speed * dt);
+    const entitySwimming = isSwimmingAt(this.map, this.creature.x, this.creature.z);
+    const effectiveSpeed = entitySwimming ? speed * 0.78 : speed;
+    const step = Math.min(dist, effectiveSpeed * dt);
 
     // Entity slams open closed doors in its path
     for (const d of this.doors) {
@@ -2863,16 +2880,16 @@ export class GameEngine {
     while (diff < -Math.PI) diff += Math.PI * 2;
     this.creature.yaw += diff * Math.min(1, dt * 9);
 
-    // Spatial footsteps & vocals
+    // Spatial footsteps / river swimming strokes & vocals
     this.footstepSoundTimer -= dt;
     if (this.footstepSoundTimer <= 0) {
-      this.footstepSoundTimer = speed > 4.6 ? 0.36 : 0.56;
+      this.footstepSoundTimer = entitySwimming ? 0.52 : effectiveSpeed > 4.6 ? 0.36 : 0.56;
       this.emitEvent({
         id: `step_${now}`,
         type: 'scary_sound',
         x: this.creature.x,
         z: this.creature.z,
-        sound: 'creature_step',
+        sound: entitySwimming ? 'entity_swim' : 'creature_step',
         timestamp: now,
       });
     }

@@ -32,6 +32,7 @@ export interface SurvivorAnimParams {
   hitBoosted?: boolean; // post-1st-bonk adrenaline escape burst!
   chaseIntensity?: number; // 0..1 Entity chase proximity -> glowing beating pink-red chest heart!
   isElectrocuted?: boolean; // failed Shrine skill check -> 2s electric shock convulsion!
+  isSwimming?: boolean; // deep flowing river -> realistic freestyle / treading water swimming animation!
   time: number;
 }
 
@@ -1119,6 +1120,60 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     shinLPitch = -1.42;
     legRPitch = 1.42;
     shinRPitch = -1.42;
+  } else if (p.isSwimming) {
+    // ---- REALISTIC BIOMECHANICAL SWIMMING (Coordinated Freestyle Crawl + Buoyant Water Treading!) ----
+    const buoyBob = Math.sin(p.time * 2.7) * 0.045;
+    if (moving) {
+      // Streamlined horizontal front-crawl posture gliding smoothly through the flowing river
+      const swPh = ph * 0.62;
+      const kickPh = swPh * 2.6;
+      bodyY = -0.32 + buoyBob;
+      bodyPitch = -0.92;
+      // Natural shoulder roll synchronized with alternating arm recovery!
+      torsoRoll = Math.sin(swPh) * 0.25;
+      torsoYaw = Math.cos(swPh) * 0.13;
+      bodyRoll = Math.sin(swPh) * 0.08;
+
+      // 4-Phase Alternating Freestyle Arm Cycle (Entry -> Catch -> Pull -> High-Elbow Recovery)
+      armLPitch = 1.62 + Math.sin(swPh) * 1.18;
+      forearmLPitch = Math.max(0.18, 0.72 + Math.cos(swPh) * 0.58);
+      armLRoll = -0.18 - Math.max(0, Math.cos(swPh)) * 0.26;
+
+      armRPitch = 1.62 + Math.sin(swPh + Math.PI) * 1.18;
+      forearmRPitch = Math.max(0.18, 0.72 + Math.cos(swPh + Math.PI) * 0.58);
+      armRRoll = 0.18 + Math.max(0, Math.cos(swPh + Math.PI)) * 0.26;
+
+      // Coordinated 6-Beat Flutter Kick with natural knee water-drag lag
+      legLPitch = -0.14 + Math.sin(kickPh) * 0.36;
+      shinLPitch = -0.24 - Math.sin(kickPh - 0.72) * 0.32;
+      legRPitch = -0.14 - Math.sin(kickPh) * 0.36;
+      shinRPitch = -0.24 + Math.sin(kickPh - 0.72) * 0.32;
+
+      // Head lifted cleanly above the waterline with subtle breathing cadence
+      headPitchOverride = 0.84 + Math.sin(swPh * 0.5) * 0.07;
+      headYawOverride = Math.sin(swPh) * 0.16;
+    } else {
+      // Stationary Buoyant Treading Water: upright float + figure-8 sculling arms + bicycle leg kicks
+      const treadT = p.time * 3.8;
+      bodyY = -0.44 + buoyBob;
+      bodyPitch = -0.16;
+      torsoPitch = 0.08;
+      armLPitch = 0.58 + Math.sin(treadT) * 0.18;
+      armLRoll = -0.44 + Math.cos(treadT) * 0.24;
+      forearmLPitch = 0.72 + Math.sin(treadT) * 0.16;
+
+      armRPitch = 0.58 - Math.sin(treadT) * 0.18;
+      armRRoll = 0.44 - Math.cos(treadT) * 0.24;
+      forearmRPitch = 0.72 - Math.sin(treadT) * 0.16;
+
+      legLPitch = 0.28 + Math.sin(treadT * 1.1) * 0.26;
+      shinLPitch = -0.58 - Math.cos(treadT * 1.1) * 0.24;
+      legRPitch = 0.28 - Math.sin(treadT * 1.1) * 0.26;
+      shinRPitch = -0.58 + Math.cos(treadT * 1.1) * 0.24;
+
+      headPitchOverride = 0.1;
+      headYawOverride = Math.sin(p.time * 1.1) * 0.18;
+    }
   } else if (p.isCastingSkill) {
     // Dramatic raised-arm prayer / role skill cast flourish!
     const pulse = Math.sin(p.time * 14) * 0.12;
@@ -1316,7 +1371,7 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     forearmRPitch = 0.85;
   }
 
-  const k = p.isElectrocuted ? 26 : 12;
+  const k = p.isElectrocuted ? 26 : p.isSwimming ? 9 : 12;
   body.position.y = damp(body.position.y, bodyY, k, dt);
   body.rotation.x = damp(body.rotation.x, bodyPitch, k, dt);
   body.rotation.z = damp(body.rotation.z, bodyRoll, k, dt);

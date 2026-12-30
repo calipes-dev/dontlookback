@@ -212,12 +212,13 @@ const CircularRadar: React.FC<{
         octx.fillStyle = bg;
         octx.fillRect(0, 0, size, size);
 
-        octx.fillStyle = fill;
         octx.strokeStyle = stroke;
         octx.lineWidth = 0.45 * s;
         for (let gz = 0; gz < map.gridHeight; gz++) {
           for (let gx = 0; gx < map.gridWidth; gx++) {
             if (map.grid[gz][gx] !== 'wall') {
+              const isRiver = map.surfaces[gz]?.[gx] === 'river';
+              octx.fillStyle = isRiver ? 'rgba(14, 116, 144, 0.72)' : fill;
               octx.fillRect(pad + gx * cellW, pad + gz * cellH, cellW + 0.5, cellH + 0.5);
               if (isHiRes) {
                 octx.strokeRect(pad + gx * cellW, pad + gz * cellH, cellW, cellH);
@@ -425,13 +426,14 @@ const ExpandedMapOverlay: React.FC<{
           octx.stroke();
         }
 
-        // Walkable floor rooms & corridors
-        octx.fillStyle = fill;
+        // Walkable floor rooms, corridors & flowing river crossings
         octx.strokeStyle = stroke;
         octx.lineWidth = 0.85;
         for (let gz = 0; gz < map.gridHeight; gz++) {
           for (let gx = 0; gx < map.gridWidth; gx++) {
             if (map.grid[gz][gx] !== 'wall') {
+              const isRiver = map.surfaces[gz]?.[gx] === 'river';
+              octx.fillStyle = isRiver ? 'rgba(14, 116, 144, 0.72)' : fill;
               octx.fillRect(pad + gx * cellW, pad + gz * cellH, cellW + 0.6, cellH + 0.6);
               octx.strokeRect(pad + gx * cellW, pad + gz * cellH, cellW, cellH);
             }

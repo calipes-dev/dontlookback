@@ -9,7 +9,7 @@ import {
   PlayerState,
   ShrineData,
 } from './types.js';
-import { gridToWorld, hasLineOfSight, isWalkable, worldToGrid } from './mapGenerator.js';
+import { gridToWorld, hasLineOfSight, isSwimmingAt, isWalkable, worldToGrid } from './mapGenerator.js';
 import { findGridPath, GridPoint } from './pathfinding.js';
 import { SURVIVOR_ROLES } from './roles.js';
 
@@ -415,7 +415,8 @@ export class BotAIController {
       }
     }
     const base = running ? 4.15 * roleMult : 2.9;
-    return base * hitBoost * supportBoost * aura;
+    const swimMult = isSwimmingAt(ctx.map, bot.x, bot.z) ? 0.56 : 1.0;
+    return base * hitBoost * supportBoost * aura * swimMult;
   }
 
   private findNearestAliveAlly(bot: PlayerState, players: Map<string, PlayerState>): PlayerState | null {

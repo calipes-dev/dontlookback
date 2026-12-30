@@ -608,6 +608,9 @@ export const App: React.FC = () => {
           case 'bat_screech':
             soundEngine.playBatSqueak(true, evt.x, evt.z);
             break;
+          case 'entity_swim':
+            soundEngine.playSwimStroke(true, evt.x, evt.z);
+            break;
           default:
             break;
         }

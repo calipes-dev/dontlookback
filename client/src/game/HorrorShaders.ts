@@ -679,4 +679,162 @@ export function enhanceScoutPlumageMaterial(
   return mat;
 }
 
+/**
+ * AAA Flowing River Water Material (for Amusement Park Bridge River & Two-Building Hospital/School River):
+ * - GPU vertex swells flowing downstream with calm banks
+ * - Dual-layer directional river current advection (faster in deep center, slower eddies near banks!)
+ * - Depth color shading (midnight-teal abyss -> turquoise-slate shallows) + animated white bank foam & streaks
+ * - Real-time character reflections + Fresnel moonlit water specular + AAA horror color shading!
+ */
+export function createFlowingRiverMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x0f3246,
+    roughness: 0.08,
+    metalness: 0.14,
+    transparent: true,
+    opacity: 0.88,
+  });
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = horrorShaderUniforms.uTime;
+    shader.uniforms.uChase = horrorShaderUniforms.uChase;
+    shader.uniforms.uWaterCamPos = horrorShaderUniforms.uWaterCamPos;
+    shader.uniforms.uReflPos = horrorShaderUniforms.uReflPos;
+    shader.uniforms.uReflColor = horrorShaderUniforms.uReflColor;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        varying vec3 vRivWorldPos;
+        varying vec2 vRivUv;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vRivUv = uv;
+        vec4 rivWp0 = modelMatrix * vec4(transformed, 1.0);
+        float bankMask = smoothstep(0.0, 0.22, min(uv.y, 1.0 - uv.y));
+        float swell1 = sin(rivWp0.x * 0.75 - uTime * 2.15 + rivWp0.z * 0.45) * 0.048;
+        float swell2 = cos(rivWp0.x * 1.45 - uTime * 3.05 - rivWp0.z * 0.85) * 0.026;
+        // PlaneGeometry lies in local XY before rotation.x = -PI/2 -> displace along local Z (world +Y!)
+        transformed.z += (swell1 + swell2) * bankMask;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vRivWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        uniform float uChase;
+        uniform vec3 uWaterCamPos;
+        uniform vec4 uReflPos[5];
+        uniform vec3 uReflColor[5];
+        varying vec3 vRivWorldPos;
+        varying vec2 vRivUv;
+        ${AAA_COLOR_SHADE_FN}
+        float rivHash(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.12);
+          return fract(p.x * p.y);
+        }
+        float rivNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(rivHash(i), rivHash(i + vec2(1.0, 0.0)), f.x),
+            mix(rivHash(i + vec2(0.0, 1.0)), rivHash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float edgeDist = min(vRivUv.y, 1.0 - vRivUv.y);
+        float centerFactor = smoothstep(0.0, 0.42, edgeDist);
+        float flowSpeed = 1.45 + centerFactor * 0.85;
+        vec2 fp1 = vec2(vRivWorldPos.x * 0.42 - uTime * flowSpeed * 0.55, vRivWorldPos.z * 0.72);
+        vec2 fp2 = vec2(vRivWorldPos.x * 0.95 - uTime * flowSpeed * 0.95, vRivWorldPos.z * 1.45 + sin(vRivWorldPos.x * 0.35 + uTime) * 0.35);
+        float n1 = rivNoise(fp1);
+        float n2 = rivNoise(fp2);
+        float flowWave = n1 * 0.6 + n2 * 0.4;
+
+        // Depth & current color shading: deep eerie teal-blue center -> murky blue-green shallows
+        vec3 deepCol = vec3(0.032, 0.115, 0.19);
+        vec3 shallowCol = vec3(0.085, 0.23, 0.30);
+        vec3 riverBase = mix(shallowCol, deepCol, centerFactor);
+        riverBase = mix(riverBase * 0.82, riverBase * 1.32, flowWave);
+
+        // Animated white foam lapping along both riverbanks + subtle rushing current streaks
+        float bankFoam = smoothstep(0.13, 0.01, edgeDist) * smoothstep(0.32, 0.78, n2 + sin(vRivWorldPos.x * 1.8 - uTime * 2.6) * 0.18);
+        float streakFoam = smoothstep(0.76, 0.94, n1 * n2 * 1.45) * centerFactor * 0.55;
+        float totalFoam = clamp(bankFoam * 0.75 + streakFoam, 0.0, 0.88);
+        diffuseColor.rgb = mix(riverBase, vec3(0.72, 0.86, 0.94), totalFoam);
+        diffuseColor.a = mix(0.74, 0.92, clamp(centerFactor + totalFoam * 0.4, 0.0, 1.0));`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float rivRoughWave = sin(vRivWorldPos.x * 2.6 - uTime * 3.4 + vRivWorldPos.z * 1.9) * 0.5 + 0.5;
+        roughnessFactor = clamp(0.05 + rivRoughWave * 0.08, 0.04, 0.16);`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `// Fresnel moonlit river sheen + directional flow specular sparkles + nearby character reflections!
+        vec3 rivViewDir = normalize(vViewPosition);
+        float rivFresnel = pow(1.0 - clamp(abs(dot(normal, rivViewDir)), 0.0, 1.0), 2.5);
+        float glint = pow(max(0.0, sin(vRivWorldPos.x * 3.4 - uTime * 4.2 + cos(vRivWorldPos.z * 2.9 + uTime * 1.8))), 12.0);
+        outgoingLight += vec3(0.22, 0.40, 0.56) * rivFresnel * 0.68 + vec3(0.45, 0.64, 0.78) * glint * 0.28;
+
+        vec3 rToFrag = vRivWorldPos - uWaterCamPos;
+        float rCamDist = length(rToFrag);
+        if (rCamDist < 16.0) {
+          float nearF = smoothstep(16.0, 2.5, rCamDist);
+          float wx = sin(vRivWorldPos.x * 4.0 - uTime * 3.2) * 0.032;
+          float wz = cos(vRivWorldPos.z * 4.5 + uTime * 2.2) * 0.032;
+          vec3 waterN = normalize(vec3(wx, 1.0, wz));
+          vec3 reflRay = reflect(rToFrag / max(0.001, rCamDist), waterN);
+          float rXZLen = length(reflRay.xz);
+          if (reflRay.y > 0.03 && rXZLen > 0.02) {
+            vec2 rDir = reflRay.xz / rXZLen;
+            float slope = reflRay.y / rXZLen;
+            vec3 reflCol = vec3(0.0);
+            float reflA = 0.0;
+            for (int ri = 0; ri < 5; ri++) {
+              vec4 rp = uReflPos[ri];
+              if (rp.w > 0.5) {
+                vec2 toC = rp.xz - vRivWorldPos.xz;
+                float tAlong = dot(toC, rDir);
+                if (tAlong > 0.04 && tAlong < 8.5) {
+                  float lat = abs(toC.x * rDir.y - toC.y * rDir.x) + sin(vRivWorldPos.x * 5.0 - uTime * 3.6) * 0.03;
+                  float h = slope * tAlong - rp.y;
+                  float pf = smoothstep(8.5, 0.5, tAlong);
+                  float sil = (1.0 - smoothstep(0.18, 0.28, lat)) * smoothstep(0.0, 0.15, h) * (1.0 - smoothstep(1.55, 1.85, h)) * pf;
+                  if (sil > 0.01) {
+                    vec3 cCol = rp.w < 1.5 ? uReflColor[ri] * 0.85 : vec3(0.28, 0.12, 0.14);
+                    reflCol = mix(reflCol, cCol, sil);
+                    reflA = max(reflA, sil);
+                  }
+                }
+              }
+            }
+            outgoingLight = mix(outgoingLight, outgoingLight * 0.55 + reflCol * 0.85, clamp(reflA * nearF * (0.38 + rivFresnel * 0.42), 0.0, 0.72));
+          }
+        }
+        outgoingLight = aaaColorShade(outgoingLight, uChase);
+        #include <opaque_fragment>`
+      );
+  };
+  mat.customProgramCacheKey = () => 'dlb_flowing_river_v1';
+  return mat;
+}
+
 

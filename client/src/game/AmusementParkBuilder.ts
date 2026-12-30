@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CELL_SIZE, createRng, gridToWorld } from '@shared/mapGenerator';
 import { GeneratedMap } from '@shared/types';
+import { createFlowingRiverMaterial } from './HorrorShaders';
 
 export interface AmusementParkAnimHandles {
   ferrisWheel: THREE.Group;
@@ -44,11 +45,7 @@ export function buildOutdoorAmusementPark(
   const warmBulb = new THREE.MeshBasicMaterial({ color: 0xffdf99, fog: false });
   const redBulb = new THREE.MeshBasicMaterial({ color: 0xef4444, fog: false });
   const greenBulb = new THREE.MeshBasicMaterial({ color: 0x34d399, fog: false });
-  const riverMat = new THREE.MeshLambertMaterial({
-    color: 0x0d263f,
-    transparent: true,
-    opacity: 0.9,
-  });
+  const riverMat = createFlowingRiverMaterial();
   const pineTrunk = new THREE.MeshLambertMaterial({ color: 0x211813 });
   const pineLeaf = new THREE.MeshLambertMaterial({ color: 0x13281c });
 
@@ -102,12 +99,15 @@ export function buildOutdoorAmusementPark(
   worldGroup.add(trunkInst, crownInst);
 
   // =========================================================================
-  // 1. MOONLIT RIVER, 3 WOODEN FOOTBRIDGES & RIVER SLIDE / BOAT PIER
+  // 1. ANIMATED FLOWING MOONLIT RIVER, 3 WOODEN FOOTBRIDGES & RIVER SLIDE / BOAT PIER
   // =========================================================================
   const riverZ = cAt(17, 17).z;
-  const riverMesh = new THREE.Mesh(new THREE.PlaneGeometry(fenceSpan - 6, CELL_SIZE * 2.85), riverMat);
+  const riverMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(fenceSpan - 6, CELL_SIZE * 3.05, 64, 16),
+    riverMat
+  );
   riverMesh.rotation.x = -Math.PI / 2;
-  riverMesh.position.set(0, 0.035, riverZ);
+  riverMesh.position.set(0, 0.24, riverZ);
   worldGroup.add(riverMesh);
 
   // 3 Wooden Footbridges crossing the river at gx = 7, 17, 27
@@ -115,20 +115,20 @@ export function buildOutdoorAmusementPark(
     const bc = cAt(bgx, 17);
     const bridge = new THREE.Group();
     bridge.position.set(bc.x, 0, bc.z);
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(CELL_SIZE * 1.9, 0.24, CELL_SIZE * 3.4), woodPlank);
-    deck.position.y = 0.14;
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(CELL_SIZE * 1.9, 0.26, CELL_SIZE * 3.4), woodPlank);
+    deck.position.y = 0.36;
     bridge.add(deck);
     [-CELL_SIZE * 0.9, CELL_SIZE * 0.9].forEach((rx) => {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, CELL_SIZE * 3.4), woodDark);
-      rail.position.set(rx, 1.15, 0);
+      rail.position.set(rx, 1.32, 0);
       bridge.add(rail);
       for (let p = -1; p <= 1; p++) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.25, 0.18), woodDark);
-        post.position.set(rx, 0.62, p * CELL_SIZE * 1.45);
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.35, 0.18), woodDark);
+        post.position.set(rx, 0.72, p * CELL_SIZE * 1.45);
         bridge.add(post);
         if (p === 0) {
           const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), warmBulb);
-          lantern.position.set(rx, 1.38, 0);
+          lantern.position.set(rx, 1.54, 0);
           bridge.add(lantern);
         }
       }

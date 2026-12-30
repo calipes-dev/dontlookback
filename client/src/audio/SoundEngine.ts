@@ -267,7 +267,7 @@ class SoundEngine {
 
     this.init();
     this.playMusicPulse();
-    const intervalMs = mode === 'gameplay' ? 1500 : 3400;
+    const intervalMs = mode === 'gameplay' ? 2400 : 3800;
     this.musicTimer = window.setInterval(() => this.playMusicPulse(), intervalMs);
   }
 
@@ -275,82 +275,55 @@ class SoundEngine {
     if (!this.ctx || !this.musicGain || this.ctx.state !== 'running') return;
 
     if (this.musicMode === 'menu' || this.musicMode === 'lobby') {
-      // Smooth eerie horror pad + soft distant chime (pure low-passed sine/triangle)
+      // Silky-clean pure-sine dark horror pad + sparse haunting bell (ZERO noise/static!)
       const baseFreq = this.musicMode === 'menu' ? 82.41 : 92.5;
-      this.playDroneTone(baseFreq, 3.6, 0.14, 'sine', 240);
-      this.playDroneTone(baseFreq * 1.498, 3.4, 0.055, 'triangle', 380);
-      if (Math.random() < 0.45) {
+      this.playDroneTone(baseFreq, 3.6, 0.095, 'sine', 210);
+      this.playDroneTone(baseFreq * 1.498, 3.4, 0.038, 'sine', 320);
+      if (Math.random() < 0.4) {
         const eerieNotes = [220, 233.08, 277.18, 311.13, 415.3];
         const note = eerieNotes[Math.floor(Math.random() * eerieNotes.length)];
-        this.playDroneTone(note, 2.2, 0.04, 'sine', 900);
+        this.playDroneTone(note, 2.2, 0.028, 'sine', 780);
       }
       return;
     }
 
     if (this.musicMode === 'gameover') {
-      this.playDroneTone(82.41, 3.8, 0.16, 'sine', 240);
-      this.playDroneTone(98.0, 3.8, 0.09, 'sine', 300);
+      this.playDroneTone(82.41, 3.6, 0.11, 'sine', 210);
+      this.playDroneTone(98.0, 3.6, 0.06, 'sine', 260);
       return;
     }
 
     if (this.musicMode === 'gameplay') {
-      // Subtle ambient haunted hallway air-swell on quiet beats (clean low-passed brown-pink noise)
-      if (this.noiseBuffer && Math.random() < 0.38) {
-        const now = this.ctx.currentTime;
-        const src = this.ctx.createBufferSource();
-        src.buffer = this.noiseBuffer;
-        const bp = this.ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(220 + this.proximityTension * 160, now);
-        bp.Q.value = 1.4;
-        const g = this.ctx.createGain();
-        this.applyCleanEnvelope(g.gain, now, 0.024 + this.proximityTension * 0.028, 0.55, 1.85);
-        src.connect(bp);
-        bp.connect(g);
-        g.connect(this.musicGain);
-        src.start(now, Math.random() * 0.4, 1.92);
-        this.bindCleanup(src, [bp, g]);
-      }
-
+      // Strictly pure low-passed sine layers with non-overlapping durations -> crystal clear on every speaker!
       if (this.chaseIntensity < 0.2 && this.proximityTension < 0.15) {
-        // Atmospheric suspense underscore: deep minor drone + eerie distant dissonant glass chimes
-        const root = this.currentTheme === 'cemetery' ? 73.42 : this.currentTheme === 'church' ? 87.31 : 82.41;
-        this.playDroneTone(root, 2.4, 0.052, 'sine', 210);
-        if (Math.random() < 0.5) {
-          this.playDroneTone(root * 1.414, 2.2, 0.022, 'sine', 290); // Haunted tritone undertone
-        }
-        if (this.currentTheme === 'amusement_park' && Math.random() < 0.5) {
+        const root = 82.41;
+        this.playDroneTone(root, 2.25, 0.042, 'sine', 190);
+        if (this.currentTheme === 'amusement_park' && Math.random() < 0.42) {
           const carnivalNotes = [523.25, 493.88, 440.0, 392.0, 349.23, 329.63];
           const note = carnivalNotes[Math.floor(Math.random() * carnivalNotes.length)];
-          this.playDroneTone(note, 1.35, 0.032, 'sine', 1500);
-        } else if (Math.random() < 0.42) {
-          const suspenseChimes = [311.13, 329.63, 466.16, 493.88, 622.25];
+          this.playDroneTone(note, 1.3, 0.022, 'sine', 1050);
+        } else if (Math.random() < 0.36) {
+          const suspenseChimes = [311.13, 329.63, 466.16, 493.88];
           const note = suspenseChimes[Math.floor(Math.random() * suspenseChimes.length)];
-          this.playDroneTone(note, 1.65, 0.024, 'sine', 1150);
+          this.playDroneTone(note, 1.5, 0.018, 'sine', 920);
         }
         return;
       }
 
       if (this.chaseIntensity < 0.5) {
-        // Rising Entity Proximity Suspense: warm bass swell + creeping minor-second horror strings
-        const subVol = 0.055 + this.proximityTension * 0.095;
-        this.playDroneTone(87.31, 1.75, subVol, 'sine', 220);
-        this.playDroneTone(123.47, 1.7, subVol * 0.52, 'triangle', 340);
-        if (this.proximityTension > 0.22) {
-          const stringVol = 0.02 + this.proximityTension * 0.036;
-          this.playDroneTone(523.25, 1.65, stringVol, 'sine', 1450);
-          this.playDroneTone(554.37, 1.65, stringVol * 0.72, 'sine', 1350);
-          if (this.proximityTension > 0.48) {
-            this.playDroneTone(740.0, 1.5, stringVol * 0.42, 'sine', 1650);
-          }
+        // Rising Entity Proximity Suspense: warm pure-sine bass + quiet eerie upper harmonic
+        const subVol = 0.045 + this.proximityTension * 0.065;
+        this.playDroneTone(87.31, 2.2, subVol, 'sine', 200);
+        if (this.proximityTension > 0.25) {
+          const stringVol = 0.014 + this.proximityTension * 0.024;
+          this.playDroneTone(523.25, 2.0, stringVol, 'sine', 1050);
+          this.playDroneTone(554.37, 2.0, stringVol * 0.65, 'sine', 980);
         }
       } else {
-        // Intense Chase Suspense: pulsing double-time bass pressure + tense minor-second horror strings
-        this.playDroneTone(92.5, 1.45, 0.13, 'sine', 220);
-        this.playDroneTone(130.81, 0.72, 0.068, 'triangle', 360);
-        this.playDroneTone(440.0, 1.38, 0.052, 'sine', 1550);
-        this.playDroneTone(466.16, 1.38, 0.046, 'triangle', 1250);
-        this.playDroneTone(622.25, 1.25, 0.028, 'sine', 1600);
+        // Intense Chase Suspense: clean warm bass pulse + crisp minor-second pure-sine tension
+        this.playDroneTone(92.5, 2.1, 0.088, 'sine', 210);
+        this.playDroneTone(440.0, 1.9, 0.036, 'sine', 1050);
+        this.playDroneTone(466.16, 1.9, 0.03, 'sine', 980);
       }
     }
   }
@@ -359,7 +332,7 @@ class SoundEngine {
     freq: number,
     duration: number,
     volume: number,
-    type: OscillatorType,
+    _type: OscillatorType,
     filterCutoff: number
   ): void {
     if (!this.ctx || !this.musicGain) return;
@@ -368,20 +341,21 @@ class SoundEngine {
     const filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
 
-    osc.type = type === 'sawtooth' || type === 'square' ? 'triangle' : type;
+    // Always pure 'sine' for background music pads -> ZERO harmonic buzz or speaker static!
+    osc.type = 'sine';
     osc.frequency.setValueAtTime(freq, now);
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(filterCutoff, now);
+    filter.frequency.setValueAtTime(Math.min(1150, filterCutoff), now);
     filter.Q.value = 0.707;
 
-    this.applyCleanEnvelope(gain.gain, now, volume, duration * 0.35, duration);
+    this.applyCleanEnvelope(gain.gain, now, Math.min(0.12, volume), duration * 0.4, duration);
 
     osc.connect(filter);
     filter.connect(gain);
     gain.connect(this.musicGain);
 
     osc.start(now);
-    osc.stop(now + duration + 0.05);
+    osc.stop(now + duration + 0.06);
     this.bindCleanup(osc, [filter, gain]);
   }
 
@@ -1425,6 +1399,96 @@ class SoundEngine {
       osc.stop(start + s.d + 0.03);
       this.bindCleanup(osc, [lp, g]);
     }
+  }
+
+  /** Clean, realistic liquid swimming stroke swish + soft water bubbles (ZERO static!) */
+  public playSwimStroke(isEntity = false, x?: number, z?: number): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination(x, z, 0.55);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(0.42);
+
+    // 1. Soft low-passed liquid sweep (water parting cleanly under stroke — strictly < 780Hz, zero static hiss!)
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(isEntity ? 340 : 460, now);
+      bp.frequency.exponentialRampToValueAtTime(isEntity ? 680 : 760, now + 0.14);
+      bp.frequency.exponentialRampToValueAtTime(260, now + 0.34);
+      bp.Q.value = 1.25;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(860, now);
+      const ng = this.ctx.createGain();
+      this.applyCleanEnvelope(ng.gain, now, isEntity ? 0.15 : 0.11, 0.055, 0.34);
+      src.connect(bp);
+      bp.connect(lp);
+      lp.connect(ng);
+      ng.connect(dest);
+      src.start(now, 0.1 + Math.random() * 0.9, 0.38);
+      this.bindCleanup(src, [bp, lp, ng]);
+    }
+
+    // 2. Gentle hollow water bubble-plop resonance
+    const bub = this.ctx.createOscillator();
+    const bg = this.ctx.createGain();
+    bub.type = 'sine';
+    const baseF = isEntity ? 145 : 210 + Math.random() * 55;
+    bub.frequency.setValueAtTime(baseF, now + 0.03);
+    bub.frequency.exponentialRampToValueAtTime(baseF * 1.55, now + 0.15);
+    this.applyCleanEnvelope(bg.gain, now + 0.03, isEntity ? 0.085 : 0.055, 0.025, 0.17);
+    bub.connect(bg);
+    bg.connect(dest);
+    bub.start(now + 0.03);
+    bub.stop(now + 0.24);
+    this.bindCleanup(bub, [bg]);
+  }
+
+  /** Clean 3D water entry splash when plunging into the flowing river! */
+  public playWaterPlunge(x?: number, z?: number): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination(x, z, 0.85);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(0.65);
+
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(980, now);
+      lp.frequency.exponentialRampToValueAtTime(280, now + 0.52);
+      const ng = this.ctx.createGain();
+      this.applyCleanEnvelope(ng.gain, now, 0.2, 0.035, 0.54);
+      src.connect(lp);
+      lp.connect(ng);
+      ng.connect(dest);
+      src.start(now, 0.15 + Math.random() * 0.7, 0.58);
+      this.bindCleanup(src, [lp, ng]);
+    }
+
+    // Dual rising liquid plunge bloop tones
+    [165, 255].forEach((f, idx) => {
+      if (!this.ctx) return;
+      const t = now + idx * 0.075;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.75, t + 0.18);
+      this.applyCleanEnvelope(g.gain, t, 0.1 - idx * 0.02, 0.02, 0.22);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.26);
+      this.bindCleanup(osc, [g]);
+    });
   }
 
   public playJumpscare(): void {

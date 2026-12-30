@@ -673,6 +673,8 @@ export function populateEnvironmentDetails(
   let parkAnims: AmusementParkAnimHandles | null = null;
   const theme = map.theme;
 
+  const hasDividingRiver = theme === 'hospital' || theme === 'school';
+
   // Dedicated True Outdoor Moonlit Amusement Park (ZERO indoor walls/clutter!)
   if (theme === 'amusement_park') {
     parkAnims = buildOutdoorAmusementPark(worldGroup, map);
@@ -680,6 +682,8 @@ export function populateEnvironmentDetails(
     // Theme-specific overhead fixtures (thinned on mobile to keep draw calls ultra-low!)
     const lightStride = isMobile ? 4 : 2;
     map.lights.forEach((l, idx) => {
+      // Never float indoor ceiling lamps over the open-sky dividing river valley!
+      if (hasDividingRiver && Math.abs(l.z) < 10.2) return;
       if (theme === 'underground' && idx % lightStride === 0) {
         const fan = buildCeilingFan(mats);
         fan.position.set(l.x + 1.1, 3.5, l.z - 0.8);
@@ -727,6 +731,7 @@ export function populateEnvironmentDetails(
   let furnacesPlaced = 0;
 
   for (let gz = 1; gz < map.gridHeight - 1; gz++) {
+    const inOpenRiverValley = hasDividingRiver && gz >= 15 && gz <= 19;
     for (let gx = 1; gx < map.gridWidth - 1; gx++) {
       if (map.grid[gz][gx] !== 'floor') continue;
       const c = gridToWorld(gx, gz);
@@ -748,9 +753,9 @@ export function populateEnvironmentDetails(
         waterMatrices.push(dummy.matrix.clone());
       }
 
-      // Blood spoils & glossy splatter puddles (batched!)
+      // Blood spoils & glossy splatter puddles (batched, never floating on flowing river!)
       const bloodChance = theme === 'hospital' ? 0.24 : theme === 'underground' ? 0.16 : 0.06;
-      if (r < bloodChance) {
+      if (r < bloodChance && surf !== 'river') {
         const scale = 0.65 + rng() * 1.05;
         dummy.position.set(c.x + (rng() - 0.5) * 1.9, 0.013, c.z + (rng() - 0.5) * 1.9);
         dummy.rotation.set(-Math.PI / 2, 0, rng() * Math.PI * 2);
@@ -759,8 +764,8 @@ export function populateEnvironmentDetails(
         bloodMatrices.push(dummy.matrix.clone());
       }
 
-      // Skip all indoor ceiling beams, indoor spider webs & room walls on Outdoor Amusement Park!
-      if (theme === 'amusement_park') continue;
+      // Skip all indoor ceiling beams, indoor spider webs & room clutter on Outdoor Park or Open-Sky River Valley!
+      if (theme === 'amusement_park' || inOpenRiverValley) continue;
 
       // Procedural overhead structural ceiling ribs / I-beams across all indoor themes
       if (gz % 2 === 0 && gx % 2 === 0) {
