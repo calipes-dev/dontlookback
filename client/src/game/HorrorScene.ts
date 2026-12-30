@@ -20,6 +20,7 @@ import {
 } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
 import {
+  createBloodPoolTexture,
   createMonsterFaceBumpTexture,
   createMonsterFaceTexture,
   createTatteredRobeTexture,
@@ -28,8 +29,11 @@ import {
 import { getSculptedEntityHeadGeo, getSculptedEntityHunchGeo } from './SdfSculpt';
 import { computeGroundedFootTarget, solveSagittalLegIK } from './TwoBoneIK';
 import {
+  enhanceArchitectureMaterial,
   enhanceEntityFaceMaterial,
   enhanceEntityRobeMaterial,
+  enhanceHardSurfaceMaterial,
+  enhanceWetSurfaceMaterial,
   horrorShaderUniforms,
 } from './HorrorShaders';
 import { paintThemeTexturesAsync, WorkerThemeTextures } from './WorkerTextureLoader';
@@ -194,6 +198,39 @@ export class HorrorScene {
     maxAge: number;
     maxScale: number;
   }[] = [];
+  // Zero-GC pooled 3D Fracture Physics fragments (bonk blood bursts, bone/spark shards, shattering pallet splinters!)
+  private debrisPool: {
+    active: boolean;
+    mesh: THREE.Mesh;
+    vx: number;
+    vy: number;
+    vz: number;
+    rx: number;
+    ry: number;
+    rz: number;
+    age: number;
+    maxAge: number;
+    baseScaleX: number;
+    baseScaleY: number;
+    baseScaleZ: number;
+    bounce: number;
+    kind: 'blood' | 'wood' | 'bone' | 'spark';
+  }[] = [];
+  private debrisMats: {
+    blood: THREE.MeshStandardMaterial;
+    wood: THREE.MeshStandardMaterial;
+    bone: THREE.MeshStandardMaterial;
+    spark: THREE.MeshBasicMaterial;
+  } | null = null;
+  private debrisGeos: {
+    droplet: THREE.BufferGeometry;
+    splinter: THREE.BufferGeometry;
+  } | null = null;
+  // Persistent ring-buffered wet glossy blood splatter floor decals spawned on every bonk!
+  private splatterPool: THREE.Mesh[] = [];
+  private splatterCursor = 0;
+  private prevPalletStates = new Map<string, string>();
+  private prevTrapStates = new Map<string, boolean>();
   private isMobileGpu = false;
   private blindCharge = 0;
   private blindCooldown = 0;
@@ -300,23 +337,30 @@ export class HorrorScene {
       e.preventDefault();
     });
     this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.54;
+    this.renderer.toneMappingExposure = 1.42;
     container.appendChild(this.renderer.domElement);
 
-    // Balanced eerie horror lighting: clearly visible hallways & props while keeping dark shadows scary!
-    const hemi = new THREE.HemisphereLight(0x637188, 0x26211e, 0.98);
+    // Rich cinematic horror color & shadow shading: cool slate sky fill, warm earthy bounce & raking rim light
+    const hemi = new THREE.HemisphereLight(0x5b6f8c, 0x1e1816, 0.88);
     this.scene.add(hemi);
-    const ambient = new THREE.AmbientLight(0x2d2933, 0.62);
+    const ambient = new THREE.AmbientLight(0x231f2b, 0.48);
     this.scene.add(ambient);
+    // Subtle raking moonlit/overhead rim directional light (carves crisp normal-map & pilaster depth!)
+    const rimDir = new THREE.DirectionalLight(0x7d95b8, 0.44);
+    rimDir.position.set(14, 24, -10);
+    this.scene.add(rimDir);
 
-    // Dramatic player flashlight slicing cleanly through the horror fog
+    // Dramatic player flashlight slicing cleanly through the horror fog with crisp PCF soft shadows
     // Placed in world space ahead of the character's hand (NEVER behind the character at the camera!)
-    this.flashlight = new THREE.SpotLight(0xfff5e0, 11.5, 42, Math.PI / 4.2, 0.65, 1.05);
+    this.flashlight = new THREE.SpotLight(0xfff4dc, 12.2, 44, Math.PI / 4.2, 0.62, 1.05);
     this.flashlight.castShadow = true;
     this.flashlight.shadow.mapSize.set(512, 512);
+    this.flashlight.shadow.bias = -0.0005;
+    this.flashlight.shadow.normalBias = 0.025;
     this.flashlight.shadow.camera.near = 0.2;
-    this.flashlight.shadow.camera.far = 34;
+    this.flashlight.shadow.camera.far = 36;
     this.scene.add(this.flashlight);
     this.scene.add(this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
@@ -329,10 +373,10 @@ export class HorrorScene {
     // Warm overhead Blood Chair light (reuses pooledRoomLights[0] when chaired -> saves another full PBR shader loop!)
     this.chairFocusLight = null;
 
-    // Dynamic PointLight pool: 1 pooled light on mobile, 2 on desktop (cuts GPU PBR fragment ALU by >60%!)
-    const roomLightCount = this.isMobileGpu ? 1 : 2;
+    // Dynamic PointLight pool: 2 pooled dynamic lights on mobile, 3 on desktop for dramatic flickering corridors & wet reflections!
+    const roomLightCount = this.isMobileGpu ? 2 : 3;
     for (let i = 0; i < roomLightCount; i++) {
-      const pl = new THREE.PointLight(0xffe3ba, 0, 18, 1.35);
+      const pl = new THREE.PointLight(0xffe3ba, 0, 19, 1.35);
       pl.position.set(0, -10, 0);
       this.scene.add(pl);
       this.pooledRoomLights.push(pl);
@@ -488,6 +532,178 @@ export class HorrorScene {
         maxScale: 4,
       });
     }
+
+    // ---- Pre-allocated Fracture Physics Pool (Bonk blood bursts, bone/spark shards, wooden pallet splinters!) ----
+    const dropletGeo = new THREE.OctahedronGeometry(0.055, 0);
+    const splinterGeo = new THREE.BoxGeometry(0.08, 0.032, 0.34);
+    this.debrisGeos = { droplet: dropletGeo, splinter: splinterGeo };
+    this.debrisMats = {
+      blood: enhanceWetSurfaceMaterial(
+        new THREE.MeshStandardMaterial({
+          color: 0x990a10,
+          emissive: 0x2a0204,
+          emissiveIntensity: 0.35,
+          roughness: 0.1,
+          metalness: 0.25,
+        }),
+        'blood'
+      ),
+      wood: new THREE.MeshStandardMaterial({ color: 0x4e3522, roughness: 0.88, metalness: 0.04 }),
+      bone: new THREE.MeshStandardMaterial({ color: 0xd6cab4, roughness: 0.55, metalness: 0.08 }),
+      spark: new THREE.MeshBasicMaterial({ color: 0xfde047, fog: false }),
+    };
+
+    const debrisCount = this.isMobileGpu ? 28 : 48;
+    for (let i = 0; i < debrisCount; i++) {
+      const mesh = new THREE.Mesh(dropletGeo, this.debrisMats.blood);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.debrisPool.push({
+        active: false,
+        mesh,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        age: 0,
+        maxAge: 1,
+        baseScaleX: 1,
+        baseScaleY: 1,
+        baseScaleZ: 1,
+        bounce: 0.35,
+        kind: 'blood',
+      });
+    }
+
+    // ---- Pre-allocated Persistent Wet Blood Splatter Floor Decals (glisten under flashlights after every bonk!) ----
+    const splatterGeo = new THREE.PlaneGeometry(1.45, 1.45);
+    const splatterMat = enhanceWetSurfaceMaterial(
+      new THREE.MeshStandardMaterial({
+        map: createBloodPoolTexture(),
+        transparent: true,
+        opacity: 0.94,
+        roughness: 0.1,
+        metalness: 0.26,
+        depthWrite: false,
+      }),
+      'blood'
+    );
+    const splatterCount = this.isMobileGpu ? 10 : 18;
+    for (let i = 0; i < splatterCount; i++) {
+      const dec = new THREE.Mesh(splatterGeo, splatterMat);
+      dec.rotation.x = -Math.PI / 2;
+      dec.visible = false;
+      this.scene.add(dec);
+      this.splatterPool.push(dec);
+    }
+  }
+
+  /** Spawns an explosive 3D rigid-body fracture burst (bonk blood + bone/spark shards, or shattering wood splinters!) */
+  private spawnFractureBurst(
+    kind: 'bonk_blood' | 'wood_shatter' | 'spark_burst',
+    x: number,
+    y: number,
+    z: number
+  ): void {
+    if (!this.debrisMats || !this.debrisGeos || this.debrisPool.length === 0) return;
+    if (Math.hypot(x - this.pos.x, z - this.pos.z) > 28) return;
+
+    const count =
+      kind === 'bonk_blood'
+        ? this.isMobileGpu
+          ? 14
+          : 22
+        : kind === 'wood_shatter'
+        ? this.isMobileGpu
+          ? 12
+          : 20
+        : 8;
+
+    let spawned = 0;
+    for (let pass = 0; pass < 2 && spawned < count; pass++) {
+      for (let i = 0; i < this.debrisPool.length && spawned < count; i++) {
+        const d = this.debrisPool[i];
+        if (pass === 0 && d.active) continue;
+
+        const angle = (spawned / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.65;
+        let pKind: 'blood' | 'wood' | 'bone' | 'spark' = 'blood';
+        if (kind === 'bonk_blood') {
+          pKind = spawned % 5 === 0 ? 'bone' : spawned % 7 === 0 ? 'spark' : 'blood';
+        } else if (kind === 'wood_shatter') {
+          pKind = spawned % 5 === 0 ? 'spark' : 'wood';
+        } else {
+          pKind = spawned % 2 === 0 ? 'spark' : 'blood';
+        }
+
+        d.active = true;
+        d.kind = pKind;
+        d.age = 0;
+        d.maxAge = pKind === 'wood' ? 1.45 + Math.random() * 0.65 : pKind === 'spark' ? 0.45 + Math.random() * 0.25 : 0.95 + Math.random() * 0.55;
+        d.bounce = pKind === 'wood' ? 0.42 : pKind === 'blood' ? 0.22 : 0.48;
+
+        const spd =
+          pKind === 'spark'
+            ? 3.8 + Math.random() * 3.6
+            : pKind === 'wood'
+            ? 2.6 + Math.random() * 3.8
+            : 1.9 + Math.random() * 3.4;
+        d.vx = Math.cos(angle) * spd;
+        d.vz = Math.sin(angle) * spd;
+        d.vy = (pKind === 'wood' ? 2.6 : 2.1) + Math.random() * 3.4;
+        d.rx = (Math.random() - 0.5) * 14;
+        d.ry = (Math.random() - 0.5) * 14;
+        d.rz = (Math.random() - 0.5) * 14;
+
+        d.mesh.geometry = pKind === 'wood' ? this.debrisGeos.splinter : this.debrisGeos.droplet;
+        d.mesh.material =
+          pKind === 'blood'
+            ? this.debrisMats.blood
+            : pKind === 'wood'
+            ? this.debrisMats.wood
+            : pKind === 'bone'
+            ? this.debrisMats.bone
+            : this.debrisMats.spark;
+
+        if (pKind === 'wood') {
+          d.baseScaleX = 0.7 + Math.random() * 0.9;
+          d.baseScaleY = 0.6 + Math.random() * 0.8;
+          d.baseScaleZ = 0.7 + Math.random() * 1.1;
+        } else if (pKind === 'blood') {
+          const s = 0.75 + Math.random() * 1.15;
+          d.baseScaleX = s;
+          d.baseScaleY = s * 0.85;
+          d.baseScaleZ = s * 1.35;
+        } else if (pKind === 'bone') {
+          d.baseScaleX = 0.65;
+          d.baseScaleY = 0.45;
+          d.baseScaleZ = 1.45;
+        } else {
+          d.baseScaleX = 0.42;
+          d.baseScaleY = 0.42;
+          d.baseScaleZ = 0.85;
+        }
+
+        d.mesh.position.set(x + (Math.random() - 0.5) * 0.35, y + (Math.random() - 0.5) * 0.3, z + (Math.random() - 0.5) * 0.35);
+        d.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+        d.mesh.scale.set(d.baseScaleX, d.baseScaleY, d.baseScaleZ);
+        d.mesh.visible = true;
+        spawned++;
+      }
+    }
+  }
+
+  /** Drops a persistent wet glossy blood-splatter decal on the floor beneath a bonked survivor */
+  private spawnBloodSplatter(x: number, z: number): void {
+    if (this.splatterPool.length === 0) return;
+    const dec = this.splatterPool[this.splatterCursor % this.splatterPool.length];
+    this.splatterCursor++;
+    const sc = 0.78 + Math.random() * 0.62;
+    dec.position.set(x + (Math.random() - 0.5) * 0.35, 0.018 + (this.splatterCursor % 5) * 0.001, z + (Math.random() - 0.5) * 0.35);
+    dec.rotation.set(-Math.PI / 2, 0, Math.random() * Math.PI * 2);
+    dec.scale.set(sc, sc, 1);
+    dec.visible = true;
   }
 
   private createParticles(): void {
@@ -654,24 +870,31 @@ export class HorrorScene {
     const worldW = this.map.gridWidth * CELL_SIZE;
     const worldH = this.map.gridHeight * CELL_SIZE;
 
-    const floorMat = new THREE.MeshStandardMaterial({
-      map: tex.floor,
-      normalMap: useHighDetail ? tex.floorNormal ?? undefined : undefined,
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      bumpMap: !useHighDetail || tex.floorNormal ? undefined : tex.floor,
-      bumpScale: 0.035,
-      roughness: 0.9,
-      metalness: 0.08,
-    });
+    const floorMat = enhanceArchitectureMaterial(
+      new THREE.MeshStandardMaterial({
+        map: tex.floor,
+        normalMap: useHighDetail ? tex.floorNormal ?? undefined : undefined,
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        bumpMap: !useHighDetail || tex.floorNormal ? undefined : tex.floor,
+        bumpScale: 0.04,
+        roughness: 0.84,
+        metalness: 0.12,
+      }),
+      'floor'
+    );
     const ceilMat = new THREE.MeshLambertMaterial({ map: tex.ceiling });
-    const wallMat = new THREE.MeshStandardMaterial({
-      map: tex.wall,
-      normalMap: useHighDetail ? tex.wallNormal ?? undefined : undefined,
-      normalScale: new THREE.Vector2(0.9, 0.9),
-      bumpMap: !useHighDetail || tex.wallNormal ? undefined : tex.wall,
-      bumpScale: 0.045,
-      roughness: 0.88,
-    });
+    const wallMat = enhanceArchitectureMaterial(
+      new THREE.MeshStandardMaterial({
+        map: tex.wall,
+        normalMap: useHighDetail ? tex.wallNormal ?? undefined : undefined,
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        bumpMap: !useHighDetail || tex.wallNormal ? undefined : tex.wall,
+        bumpScale: 0.05,
+        roughness: 0.86,
+        metalness: 0.06,
+      }),
+      'wall'
+    );
 
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(worldW, worldH), floorMat);
     floor.rotation.x = -Math.PI / 2;
@@ -1591,8 +1814,16 @@ export class HorrorScene {
       fog: false,
     });
     const pupilMat = new THREE.MeshBasicMaterial({ color: 0x050102 });
-    const clawMat = new THREE.MeshStandardMaterial({ color: 0x241916, roughness: 0.48 });
-    const ironMat = new THREE.MeshStandardMaterial({ color: 0x2d2a2e, metalness: 0.78, roughness: 0.42 });
+    const clawMat = new THREE.MeshStandardMaterial({ color: 0x241916, roughness: 0.42, metalness: 0.15 });
+    const ironMat = enhanceHardSurfaceMaterial(
+      new THREE.MeshStandardMaterial({ color: 0x2c292e, metalness: 0.84, roughness: 0.36 })
+    );
+    const toothMat = new THREE.MeshStandardMaterial({ color: 0x9e8c68, roughness: 0.32, metalness: 0.08 });
+    const rottenToothMat = new THREE.MeshStandardMaterial({ color: 0x5c4730, roughness: 0.45, metalness: 0.06 });
+    const bloodWetMat = enhanceWetSurfaceMaterial(
+      new THREE.MeshStandardMaterial({ color: 0x7c080c, roughness: 0.1, metalness: 0.24 }),
+      'blood'
+    );
 
     // Sculpted Victorian Mourning Dress Silhouette (LatheGeometry — cinched waist, flared tattered skirt!)
     const gownPts = [
@@ -1635,6 +1866,14 @@ export class HorrorScene {
     hump.position.set(0, 1.84, 0.02);
     g.add(hump);
 
+    // Protruding gnarled spine vertebrae jutting through her hunched back
+    for (let v = 0; v < 5; v++) {
+      const vert = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.078, 5), skinMat);
+      vert.position.set(0, 1.62 + v * 0.095, -0.17 - Math.sin((v / 4) * Math.PI) * 0.05);
+      vert.rotation.x = -Math.PI * 0.46;
+      g.add(vert);
+    }
+
     // Frayed rope belt tied around cinched waist + hanging rusted iron cross talisman
     const belt = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.024, 6, 16), ropeMat);
     belt.rotation.x = Math.PI / 2 + 0.08;
@@ -1651,13 +1890,31 @@ export class HorrorScene {
     talismanH.position.set(-0.05, 0.88, 0.26);
     g.add(belt, knotEndL, knotEndR, talismanV, talismanH);
 
-    // Gaunt wrinkled neck jutting forward creepily
+    // Gaunt wrinkled neck jutting forward creepily + Hard-Surface Bolted Iron Restraint Collar & broken chain!
     const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.105, 0.24, 8), skinMat);
     neck.position.set(0, 2.02, 0.14);
     neck.rotation.x = 0.34;
-    g.add(neck);
+    const collarBand = new THREE.Mesh(new THREE.TorusGeometry(0.108, 0.02, 6, 14), ironMat);
+    collarBand.rotation.x = Math.PI / 2 + 0.3;
+    collarBand.position.set(0, 2.0, 0.145);
+    g.add(neck, collarBand);
+    // Protruding riveted iron bolts & dangling broken chain links on restraint collar
+    for (let b = 0; b < 4; b++) {
+      const ba = (b / 4) * Math.PI * 2 + 0.4;
+      const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.036, 6), ironMat);
+      bolt.position.set(Math.cos(ba) * 0.125, 2.0, 0.145 + Math.sin(ba) * 0.12);
+      bolt.rotation.z = Math.PI / 2;
+      bolt.rotation.y = -ba;
+      g.add(bolt);
+    }
+    for (let ln = 0; ln < 3; ln++) {
+      const link = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.006, 5, 10), ironMat);
+      link.position.set(0.08 + ln * 0.012, 1.92 - ln * 0.038, 0.235);
+      link.rotation.y = ln % 2 === 0 ? 0 : Math.PI / 2;
+      g.add(link);
+    }
 
-    // ---- HEAD GROUP: Seamless SDF-Sculpted Old-Woman Head (real 3D carved sunken sockets, hollow cheeks, hooked nose & glowing red eyes!) ----
+    // ---- HEAD GROUP: Seamless Asymmetric SDF-Sculpted Horror Face + 3D Jagged Fangs & Piercing Eyes! ----
     const headGroup = new THREE.Group();
     headGroup.name = 'headGroup';
     headGroup.position.set(0, 2.22, 0.24);
@@ -1665,38 +1922,80 @@ export class HorrorScene {
     const sculptedHead = new THREE.Mesh(getSculptedEntityHeadGeo(this.isMobileGpu), faceMat);
     headGroup.add(sculptedHead);
 
-    // 3D Glowing Bright Red Eyes nestled deep inside the SDF-carved orbital sockets + Additive Red Halos!
-    [-0.072, 0.072].forEach((ex) => {
-      const socket = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8), socketMat);
-      socket.scale.set(1.2, 0.85, 0.65);
-      socket.position.set(ex, 0.034, 0.168);
+    // 3D Asymmetric Piercing Crimson Eyes nestled deep inside SDF-carved orbital hollows + Additive Halos!
+    const eyeSpecs: [number, number, number, string, string][] = [
+      [-0.074, 0.038, 1.08, 'redEyeL', 'redEyeHaloL'],
+      [0.071, 0.029, 0.94, 'redEyeR', 'redEyeHaloR'],
+    ];
+    eyeSpecs.forEach(([ex, ey, sc, eyeName, haloName]) => {
+      const socket = new THREE.Mesh(new THREE.SphereGeometry(0.04 * sc, 10, 8), socketMat);
+      socket.scale.set(1.25, 0.9, 0.7);
+      socket.position.set(ex, ey, 0.165);
 
       const eyeGroup = new THREE.Group();
-      eyeGroup.name = ex < 0 ? 'redEyeL' : 'redEyeR';
-      eyeGroup.position.set(ex, 0.034, 0.184);
+      eyeGroup.name = eyeName;
+      eyeGroup.position.set(ex, ey, 0.184);
 
-      const redIris = new THREE.Mesh(new THREE.SphereGeometry(0.023, 10, 8), brightRedEyeMat);
-      const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), eyeCoreMat);
-      eyeCore.position.z = 0.014;
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.006, 6, 6), pupilMat);
-      pupil.position.z = 0.022;
+      // Bloodshot pale sclera ring behind blazing crimson iris
+      const sclera = new THREE.Mesh(
+        new THREE.SphereGeometry(0.027 * sc, 10, 8),
+        new THREE.MeshStandardMaterial({ color: 0x3b0c10, roughness: 0.14, metalness: 0.1 })
+      );
+      const redIris = new THREE.Mesh(new THREE.SphereGeometry(0.022 * sc, 10, 8), brightRedEyeMat);
+      redIris.position.z = 0.008;
+      const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.01 * sc, 8, 8), eyeCoreMat);
+      eyeCore.position.z = 0.02;
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.0052 * sc, 6, 6), pupilMat);
+      pupil.position.z = 0.026;
 
-      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), redHaloMat);
-      halo.name = ex < 0 ? 'redEyeHaloL' : 'redEyeHaloR';
-      halo.position.z = 0.006;
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.052 * sc, 10, 8), redHaloMat);
+      halo.name = haloName;
+      halo.position.z = 0.008;
 
-      eyeGroup.add(redIris, eyeCore, pupil, halo);
+      eyeGroup.add(sclera, redIris, eyeCore, pupil, halo);
       headGroup.add(socket, eyeGroup);
     });
 
-    // Articulated creepy bony jaw (chatters & widens during chase/jumpscare!)
+    // Pitch-black gaping inner throat void + 3D Upper Maxilla Jagged Fangs!
+    const mouthVoid = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), socketMat);
+    mouthVoid.scale.set(1.18, 0.72, 0.9);
+    mouthVoid.position.set(0.002, -0.132, 0.145);
+    headGroup.add(mouthVoid);
+
+    const toothGeo = new THREE.ConeGeometry(0.009, 0.036, 5);
+    for (let ti = 0; ti < 7; ti++) {
+      if (ti === 3) continue; // eerie broken gap in front teeth!
+      const u = (ti / 6) * 2 - 1;
+      const fang = new THREE.Mesh(toothGeo, ti % 3 === 0 ? rottenToothMat : toothMat);
+      const lenScale = ti === 1 || ti === 5 ? 1.32 : 0.85 + (ti % 2) * 0.25;
+      fang.scale.set(0.95, lenScale, 0.9);
+      fang.position.set(u * 0.072, -0.114, 0.205 - Math.abs(u) * 0.036);
+      fang.rotation.x = Math.PI + 0.12;
+      fang.rotation.z = u * 0.14;
+      headGroup.add(fang);
+    }
+
+    // Articulated unhinging bony lower jaw + Lower 3D Fangs & bloody chin (widens terrifyingly on chase/jumpscare!)
     const jaw = new THREE.Group();
     jaw.name = 'jaw';
-    jaw.position.set(0, -0.145, 0.07);
-    const chin = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), skinMat);
-    chin.scale.set(0.95, 0.65, 1.05);
-    chin.position.set(0, -0.06, 0.11);
-    jaw.add(chin);
+    jaw.position.set(0, -0.142, 0.075);
+    const chin = new THREE.Mesh(new THREE.SphereGeometry(0.092, 10, 8), skinMat);
+    chin.scale.set(0.94, 0.62, 1.08);
+    chin.position.set(0.003, -0.062, 0.108);
+    const bloodyChin = new THREE.Mesh(new THREE.SphereGeometry(0.062, 8, 6), bloodWetMat);
+    bloodyChin.scale.set(1.1, 0.45, 0.85);
+    bloodyChin.position.set(0.003, -0.028, 0.135);
+    jaw.add(chin, bloodyChin);
+    for (let ti = 0; ti < 6; ti++) {
+      if (ti === 2) continue;
+      const u = (ti / 5) * 2 - 1;
+      const fang = new THREE.Mesh(toothGeo, ti % 2 === 0 ? toothMat : rottenToothMat);
+      fang.scale.set(0.82, 0.82 + (ti % 2) * 0.28, 0.82);
+      fang.position.set(u * 0.064, -0.022, 0.132 - Math.abs(u) * 0.032);
+      fang.rotation.x = 0.14;
+      fang.rotation.z = -u * 0.12;
+      jaw.add(fang);
+    }
     headGroup.add(jaw);
 
     // Layered Unkempt Silver-White & Charcoal Old-Woman Hair (crown + ragged drapes down shoulders!)
@@ -1732,7 +2031,7 @@ export class HorrorScene {
 
     g.add(headGroup);
 
-    // Draped tattered Victorian sleeves + gaunt gnarled forearms, blackened claws & Bloody Butcher Cleaver!
+    // Draped tattered Victorian sleeves + gaunt gnarled forearms, blackened claws & Hard-Surface Bloody Butcher Cleaver!
     const buildArm = (side: -1 | 1) => {
       const armPivot = new THREE.Group();
       armPivot.name = side === -1 ? 'armL' : 'armR';
@@ -1742,6 +2041,12 @@ export class HorrorScene {
       sleeve.position.set(0, -0.26, 0.04);
       sleeve.rotation.x = -0.18;
       armPivot.add(sleeve);
+
+      // Rusted iron wrist shackle on each arm
+      const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.011, 5, 10), ironMat);
+      shackle.rotation.x = Math.PI / 2 - 0.35;
+      shackle.position.set(0, -0.92, 0.22);
+      armPivot.add(shackle);
 
       const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.03, 0.56, 7), skinMat);
       forearm.position.set(0, -0.74, 0.16);
@@ -1760,28 +2065,38 @@ export class HorrorScene {
         armPivot.add(finger);
       }
 
-      // Heavy Rusted & Blood-Drenched Butcher Cleaver gripped in right hand!
+      // Heavy Hard-Surface Riveted & Blood-Drenched Butcher Cleaver gripped in right hand!
       if (side === 1) {
         const knife = new THREE.Group();
         knife.position.set(0, -1.04, 0.32);
         knife.rotation.set(0.32, 0, -0.08);
         const handleMat = new THREE.MeshStandardMaterial({ color: 0x26150e, roughness: 0.85 });
-        const steelMat = new THREE.MeshStandardMaterial({
-          color: 0x9aa2ab,
-          metalness: 0.88,
-          roughness: 0.28,
+        const steelMat = enhanceHardSurfaceMaterial(
+          new THREE.MeshStandardMaterial({
+            color: 0x9aa2ab,
+            metalness: 0.9,
+            roughness: 0.24,
+          })
+        );
+        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.044, 0.18), handleMat);
+        const guard = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.072, 0.02), ironMat);
+        guard.position.set(0, -0.006, 0.086);
+        const pommel = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.006, 5, 10), ironMat);
+        pommel.position.set(0, 0, -0.1);
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.155, 0.38), steelMat);
+        blade.position.set(0, -0.026, 0.265);
+        const spine = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.026, 0.385), ironMat);
+        spine.position.set(0, 0.048, 0.265);
+        const bloodEdge = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.072, 0.31), bloodWetMat);
+        bloodEdge.position.set(0, -0.068, 0.295);
+        // Steel handle rivets
+        [-0.04, 0.02].forEach((rz) => {
+          const rivet = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.042, 6), ironMat);
+          rivet.rotation.z = Math.PI / 2;
+          rivet.position.set(0, 0, rz);
+          knife.add(rivet);
         });
-        const bloodBladeMat = new THREE.MeshStandardMaterial({
-          color: 0x8b0a0e,
-          metalness: 0.22,
-          roughness: 0.14,
-        });
-        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.044, 0.17), handleMat);
-        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.145, 0.36), steelMat);
-        blade.position.set(0, -0.025, 0.25);
-        const bloodEdge = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.068, 0.29), bloodBladeMat);
-        bloodEdge.position.set(0, -0.065, 0.28);
-        knife.add(handle, blade, bloodEdge);
+        knife.add(handle, guard, pommel, blade, spine, bloodEdge);
         armPivot.add(knife);
       }
       return armPivot;
@@ -1814,7 +2129,7 @@ export class HorrorScene {
 
     // Subtle dim blood-tinted under-rim on Desktop ONLY (NEVER washes her wrinkled skin white; skipped on mobile for FPS!)
     if (!this.isMobileGpu) {
-      const aura = new THREE.PointLight(0x9e3b2e, 0.42, 4.0, 1.4);
+      const aura = new THREE.PointLight(0x9e2420, 0.52, 4.4, 1.4);
       aura.position.set(0, 1.88, 0.92);
       g.add(aura);
     }
@@ -2275,11 +2590,17 @@ export class HorrorScene {
     soundEngine.playJumpscare();
   }
 
-  /** Instant stamina surge & exhaustion clear when survivor survives 1st bonk (gives a real escape chance!) */
+  /** Instant stamina surge, blood fracture burst & exhaustion clear when survivor survives 1st bonk */
   public triggerHitAdrenaline(): void {
     this.isExhausted = false;
     this.stamina = Math.min(100, this.stamina + 45);
     this.hitShakeTimer = 0.36;
+    this.spawnFractureBurst('bonk_blood', this.pos.x, 1.25, this.pos.z);
+    this.spawnBloodSplatter(this.pos.x, this.pos.z);
+    if (this.holyLightFlash) {
+      this.holyLightFlash.color.setHex(0xdc1424);
+      this.holyFlashIntensity = Math.max(this.holyFlashIntensity, 4.2);
+    }
   }
 
   public setMobileRunning(running: boolean): void {
@@ -2315,8 +2636,13 @@ export class HorrorScene {
     const vz = z ?? this.pos.z;
     const distFromLocal = Math.hypot(vx - this.pos.x, vz - this.pos.z);
 
-    if (kind === 'bonk' && (casterId === this.localId || distFromLocal < 4.0)) {
-      this.hitShakeTimer = 0.34;
+    if (kind === 'bonk') {
+      if (casterId === this.localId || distFromLocal < 4.0) {
+        this.hitShakeTimer = 0.34;
+      }
+      // Explosive 3D blood droplet + bone/spark shard fracture physics + persistent wet blood floor splatter!
+      this.spawnFractureBurst('bonk_blood', vx, 1.25, vz);
+      this.spawnBloodSplatter(vx, vz);
     }
 
     // Distance-cull far AI bot skill VFX (>26m) to preserve mobile 60 FPS!
@@ -2332,9 +2658,12 @@ export class HorrorScene {
       bonk: 0xef4444,
     };
     const hex = colorMap[kind];
-    if (kind !== 'bonk' && !this.isMobileGpu) {
-      if (this.holyLightFlash) this.holyLightFlash.color.setHex(hex);
-      this.holyFlashIntensity = Math.max(this.holyFlashIntensity, kind === 'stun' ? 6.0 : 3.5);
+    if (!this.isMobileGpu) {
+      if (this.holyLightFlash) this.holyLightFlash.color.setHex(kind === 'bonk' ? 0xc8101e : hex);
+      this.holyFlashIntensity = Math.max(
+        this.holyFlashIntensity,
+        kind === 'stun' ? 6.0 : kind === 'bonk' ? 4.4 : 3.5
+      );
     }
 
     // Grab an idle or oldest pre-allocated pool slot (ZERO geometry/material allocation!)
@@ -2544,6 +2873,16 @@ export class HorrorScene {
       s.active = false;
       s.group.visible = false;
     }
+    for (const d of this.debrisPool) {
+      d.active = false;
+      d.mesh.visible = false;
+    }
+    for (const dec of this.splatterPool) {
+      dec.visible = false;
+    }
+    this.splatterCursor = 0;
+    this.prevPalletStates.clear();
+    this.prevTrapStates.clear();
     this.blindCharge = 0;
     this.blindCooldown = 0;
     this.skillCastTimers.clear();
@@ -2732,8 +3071,16 @@ export class HorrorScene {
         if (cl.broken || outage) {
           (cl.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x111114);
         } else {
+          const entDx = this.roomState ? cl.x - this.roomState.creature.x : 99;
+          const entDz = this.roomState ? cl.z - this.roomState.creature.z : 99;
+          const entNearLamp = entDx * entDx + entDz * entDz < 64;
+          const stutter = Math.sin(t * 21 + cl.x * 1.7) * Math.sin(t * 8.9 + cl.z);
           const flick =
-            cl.flickering && Math.sin(t * 17 + cl.x) * Math.sin(t * 7.3) > 0.65 ? 0.35 : 1.65;
+            (cl.flickering || entNearLamp) && stutter > (entNearLamp ? 0.35 : 0.65)
+              ? 0.28
+              : entNearLamp
+              ? 1.95
+              : 1.75;
           (cl.mesh.material as THREE.MeshBasicMaterial).color.setHex(flick < 0.5 ? 0x3f3f46 : cl.color);
           const dx = cl.x - this.pos.x;
           const dz = cl.z - this.pos.z;
@@ -2743,9 +3090,32 @@ export class HorrorScene {
       }
       activeNear.sort((a, b) => a.d2 - b.d2);
       const localChaired = this.roomState?.players.find((p) => p.id === this.localId)?.status === 'chaired';
+      const ent = this.roomState?.creature;
+      const entVisibleForm = Boolean(ent && (!ent.mimicMode || ent.mimicMode === 'none'));
+      const entDist =
+        ent && this.creatureMesh
+          ? Math.hypot(this.creatureMesh.position.x - this.pos.x, this.creatureMesh.position.z - this.pos.z)
+          : 99;
+      const useEntityLight = entVisibleForm && entDist < 17 && this.pooledRoomLights.length >= 2 && this.creatureMesh;
+
       for (let i = 0; i < this.pooledRoomLights.length; i++) {
         if (i === 0 && localChaired) continue; // Reserved for overhead Blood Chair spotlight when local player is tied!
         const pl = this.pooledRoomLights[i];
+        // Reserve last pooled dynamic light for eerie crimson Entity stalking glow (reflects off wet puddles & walls!)
+        if (useEntityLight && i === this.pooledRoomLights.length - 1 && this.creatureMesh) {
+          const eyaw = this.creatureMesh.rotation.y;
+          pl.position.set(
+            this.creatureMesh.position.x + Math.sin(eyaw) * 0.72,
+            2.15,
+            this.creatureMesh.position.z + Math.cos(eyaw) * 0.72
+          );
+          const chasePulse = ent!.behavior === 'chase' ? 1.55 + Math.sin(t * 11) * 0.35 : 0.85 + Math.sin(t * 3.8) * 0.15;
+          pl.color.setHex(ent!.behavior === 'chase' ? 0xdc1e2e : 0x991b24);
+          pl.distance = ent!.behavior === 'chase' ? 11.5 : 8.5;
+          pl.intensity = chasePulse * Math.max(0.25, 1 - entDist / 19);
+          continue;
+        }
+        pl.distance = 19;
         const chosen = activeNear[i];
         if (chosen) {
           pl.position.set(chosen.cl.x, 3.1, chosen.cl.z);
@@ -2996,11 +3366,17 @@ export class HorrorScene {
       }
     }
 
-    // Animate Wooden Pallets (upright -> bouncy slam flat -> shake while Entity chops -> broken hidden)
+    // Animate Wooden Pallets (upright -> bouncy slam flat -> shake while Entity chops -> explosive splinter fracture!)
     const entityBreaking = this.roomState.creature.behavior === 'break_pallet';
     for (const pl of this.roomState.pallets) {
       const pm = this.palletMeshes.get(pl.id);
       if (!pm) continue;
+      const prevState = this.prevPalletStates.get(pl.id);
+      if (prevState && prevState !== 'broken' && pl.state === 'broken') {
+        this.spawnFractureBurst('wood_shatter', pl.x, 0.55, pl.z);
+      }
+      this.prevPalletStates.set(pl.id, pl.state);
+
       if (pl.state === 'broken') {
         pm.group.visible = false;
       } else {
@@ -3041,10 +3417,16 @@ export class HorrorScene {
       }
     }
 
-    // Animate triggered floor traps (smooth spring-snap jaw closure!)
+    // Animate triggered floor traps (smooth spring-snap jaw closure + spark/blood fracture burst!)
     for (const tr of this.roomState.traps) {
       const entry = this.trapMeshes.get(tr.id);
       if (!entry) continue;
+      const prevTrig = this.prevTrapStates.get(tr.id);
+      if (prevTrig === false && tr.triggered) {
+        this.spawnFractureBurst('spark_burst', tr.x, 0.25, tr.z);
+        this.spawnBloodSplatter(tr.x, tr.z);
+      }
+      this.prevTrapStates.set(tr.id, tr.triggered);
       const targetSnap = tr.triggered ? 1 : 0;
       entry.anim += (targetSnap - entry.anim) * Math.min(1, dt * 22);
       entry.jawL.position.z = -0.18 + entry.anim * 0.14;
@@ -3111,6 +3493,48 @@ export class HorrorScene {
         fx.active = false;
         fx.group.visible = false;
       }
+    }
+
+    // Update 3D Rigid-Body Fracture Physics Pool (gravity, floor bounce, spin damping & fade!)
+    for (const d of this.debrisPool) {
+      if (!d.active) continue;
+      d.age += dt;
+      if (d.age >= d.maxAge) {
+        d.active = false;
+        d.mesh.visible = false;
+        continue;
+      }
+      d.vy -= 14.5 * dt;
+      d.mesh.position.x += d.vx * dt;
+      d.mesh.position.y += d.vy * dt;
+      d.mesh.position.z += d.vz * dt;
+      d.mesh.rotation.x += d.rx * dt;
+      d.mesh.rotation.y += d.ry * dt;
+      d.mesh.rotation.z += d.rz * dt;
+
+      const floorY = d.kind === 'wood' ? 0.025 : 0.032;
+      if (d.mesh.position.y < floorY) {
+        d.mesh.position.y = floorY;
+        if (Math.abs(d.vy) > 0.65) {
+          d.vy = -d.vy * d.bounce;
+          d.vx *= 0.65;
+          d.vz *= 0.65;
+          d.rx *= 0.55;
+          d.ry *= 0.55;
+          d.rz *= 0.55;
+        } else {
+          d.vy = 0;
+          d.vx *= 0.8;
+          d.vz *= 0.8;
+          d.rx *= 0.7;
+          d.ry *= 0.7;
+          d.rz *= 0.7;
+        }
+      }
+
+      const lifePct = d.age / d.maxAge;
+      const shrink = lifePct > 0.68 ? Math.max(0.01, 1 - (lifePct - 0.68) / 0.32) : 1;
+      d.mesh.scale.set(d.baseScaleX * shrink, d.baseScaleY * shrink, d.baseScaleZ * shrink);
     }
 
     // Animate creature (including Mimic disguise forms, RED spotted silhouette & scary reveal!)

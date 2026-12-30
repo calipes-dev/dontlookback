@@ -1327,15 +1327,45 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         }}
       />
 
-      {/* Entity Bonk Blood-Splatter Hit Flash */}
+      {/* Entity Bonk Blood-Splatter Hit Flash (with crimson edge droplets & impact streaks!) */}
       {bonkFlash && (
         <div
-          className="fixed inset-0 z-40 pointer-events-none transition-opacity duration-200"
+          className="fixed inset-0 z-40 pointer-events-none transition-opacity duration-200 overflow-hidden"
           style={{
             background:
-              'radial-gradient(circle, rgba(220,38,38,0.18) 25%, rgba(153,27,27,0.72) 75%, rgba(69,10,10,0.94) 100%)',
+              'radial-gradient(circle, rgba(220,38,38,0.16) 22%, rgba(153,27,27,0.74) 72%, rgba(55,6,8,0.96) 100%)',
           }}
-        />
+        >
+          <svg
+            viewBox="0 0 1000 600"
+            preserveAspectRatio="none"
+            className="w-full h-full opacity-90"
+            aria-hidden="true"
+          >
+            <g fill="#7f090f">
+              <circle cx="88" cy="74" r="34" opacity="0.85" />
+              <circle cx="132" cy="108" r="14" opacity="0.9" />
+              <circle cx="56" cy="128" r="11" opacity="0.85" />
+              <path d="M84 96 C82 145, 92 175, 86 218 C82 228, 92 228, 94 212 C96 168, 94 134, 98 96 Z" opacity="0.88" />
+              <circle cx="912" cy="86" r="42" opacity="0.86" />
+              <circle cx="855" cy="122" r="16" opacity="0.88" />
+              <circle cx="952" cy="148" r="13" opacity="0.84" />
+              <path d="M910 112 C906 168, 916 205, 912 256 C908 268, 920 268, 922 250 C924 198, 920 156, 924 112 Z" opacity="0.88" />
+              <circle cx="118" cy="516" r="38" opacity="0.84" />
+              <circle cx="168" cy="482" r="13" opacity="0.86" />
+              <circle cx="884" cy="524" r="46" opacity="0.88" />
+              <circle cx="826" cy="488" r="15" opacity="0.86" />
+              <circle cx="486" cy="34" r="22" opacity="0.72" />
+              <path d="M484 44 C482 82, 488 106, 486 138 C484 146, 492 146, 492 134 C494 102, 490 76, 492 44 Z" opacity="0.76" />
+            </g>
+            <g fill="#dc1424" opacity="0.62">
+              <circle cx="96" cy="70" r="16" />
+              <circle cx="904" cy="80" r="20" />
+              <circle cx="878" cy="516" r="18" />
+              <circle cx="122" cy="508" r="16" />
+            </g>
+          </svg>
+        </div>
       )}
 
       {/* Post-1st-Bonk Adrenaline Escape Speed Surge Edge Glow */}

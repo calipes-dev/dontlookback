@@ -427,62 +427,72 @@ export function getSculptedSurvivorTorsoGeo(isMobile: boolean): THREE.BufferGeom
 
 /**
  * Terrifying SDF-sculpted Old-Woman Entity Head (facing +Z):
- * Single seamless organic mesh with ACTUAL 3D carved deep sunken eye orbits, gaunt bony brow,
- * hollowed skeletal cheeks, protruding cheekbones, crooked witch-like hooked nose & sunken jaw!
+ * Single seamless organic mesh incorporating uncanny-valley horror asymmetry:
+ * deeper asymmetric sunken eye orbits, razor-sharp gaunt zygomatic cheekbones,
+ * hollowed starved temples, jagged overhanging brow ridge, crooked hooked nose,
+ * and a wide deeply-carved gaping mouth cavity with torn cheek scar furrows!
  */
 export function getSculptedEntityHeadGeo(isMobile: boolean): THREE.BufferGeometry {
-  const key = isMobile ? 'entity_head_lo' : 'entity_head_hi';
+  const key = isMobile ? 'entity_head_v2_lo' : 'entity_head_v2_hi';
   return getCachedSdfGeometry(key, () => {
     const sdf: SdfFn = (x, y, z) => {
-      // Elongated gaunt cranium
-      let d = sdEllipsoid(x, y, z, 0, 0.04, -0.01, 0.195, 0.245, 0.215);
-      // Gaunt narrow lower face & protruding witch chin
-      const lower = sdEllipsoid(x, y, z, 0, -0.11, 0.045, 0.125, 0.135, 0.155);
-      d = smin(d, lower, 0.055);
-      const chinTip = sdSphere(x, y, z, 0, -0.21, 0.14, 0.052);
-      d = smin(d, chinTip, 0.045);
+      // Elongated gaunt corpse cranium (slightly narrower & taller for eerie uncanny proportions)
+      let d = sdEllipsoid(x, y, z, 0, 0.048, -0.012, 0.188, 0.252, 0.214);
+      // Gaunt narrow lower maxilla & twisted protruding witch chin
+      const lower = sdEllipsoid(x, y, z, 0.004, -0.115, 0.048, 0.122, 0.142, 0.158);
+      d = smin(d, lower, 0.052);
+      const chinTip = sdSphere(x, y, z, 0.006, -0.218, 0.145, 0.048);
+      d = smin(d, chinTip, 0.042);
 
-      // Sharp protruding gaunt bony cheekbones
-      const cheekL = sdEllipsoid(x, y, z, -0.112, -0.02, 0.135, 0.062, 0.042, 0.058);
-      const cheekR = sdEllipsoid(x, y, z, 0.112, -0.02, 0.135, 0.062, 0.042, 0.058);
-      d = smin(d, cheekL, 0.035);
-      d = smin(d, cheekR, 0.035);
+      // Sharp protruding gaunt bony cheekbones (slight uncanny asymmetry!)
+      const cheekL = sdEllipsoid(x, y, z, -0.116, -0.014, 0.142, 0.064, 0.036, 0.062);
+      const cheekR = sdEllipsoid(x, y, z, 0.112, -0.024, 0.140, 0.062, 0.038, 0.060);
+      d = smin(d, cheekL, 0.028);
+      d = smin(d, cheekR, 0.028);
 
-      // Angry jutting bony brow ridge overhanging the sunken eyes
-      const browL = sdTaperCapsule(x, y, z, -0.125, 0.092, 0.155, -0.018, 0.072, 0.19, 0.026, 0.03);
-      const browR = sdTaperCapsule(x, y, z, 0.125, 0.092, 0.155, 0.018, 0.072, 0.19, 0.026, 0.03);
-      d = smin(d, browL, 0.026);
-      d = smin(d, browR, 0.026);
+      // Heavy jagged overhanging brow ridge (left brow arched higher in manic dread!)
+      const browL = sdTaperCapsule(x, y, z, -0.132, 0.102, 0.158, -0.016, 0.074, 0.198, 0.026, 0.032);
+      const browR = sdTaperCapsule(x, y, z, 0.130, 0.088, 0.158, 0.018, 0.068, 0.196, 0.027, 0.031);
+      d = smin(d, browL, 0.022);
+      d = smin(d, browR, 0.022);
 
-      // Crooked witch-like hooked nose sculpted right out of the face!
-      const noseBridge = sdTaperCapsule(x, y, z, 0, 0.058, 0.195, 0.008, -0.032, 0.258, 0.022, 0.028);
-      const noseHook = sdTaperCapsule(x, y, z, 0.008, -0.032, 0.258, 0.004, -0.062, 0.236, 0.024, 0.016);
-      d = smin(d, noseBridge, 0.022);
-      d = smin(d, noseHook, 0.018);
+      // Crooked bony witch-like hooked nose sculpted right out of the skull
+      const noseBridge = sdTaperCapsule(x, y, z, 0, 0.056, 0.196, 0.011, -0.034, 0.264, 0.020, 0.027);
+      const noseHook = sdTaperCapsule(x, y, z, 0.011, -0.034, 0.264, 0.005, -0.066, 0.238, 0.023, 0.015);
+      d = smin(d, noseBridge, 0.019);
+      d = smin(d, noseHook, 0.016);
 
-      // CARVE ACTUAL 3D DEEP SUNKEN EYE ORBITS into the skull!
-      const orbitL = sdEllipsoid(x, y, z, -0.072, 0.034, 0.195, 0.054, 0.042, 0.068);
-      const orbitR = sdEllipsoid(x, y, z, 0.072, 0.034, 0.195, 0.054, 0.042, 0.068);
-      d = smax(d, -orbitL, 0.024);
-      d = smax(d, -orbitR, 0.024);
+      // CARVE DEEP ASYMMETRIC SUNKEN EYE ORBITS into the skull (deeper hollow sockets!)
+      const orbitL = sdEllipsoid(x, y, z, -0.074, 0.038, 0.198, 0.058, 0.047, 0.082);
+      const orbitR = sdEllipsoid(x, y, z, 0.071, 0.029, 0.198, 0.055, 0.042, 0.080);
+      d = smax(d, -orbitL, 0.020);
+      d = smax(d, -orbitR, 0.020);
 
-      // CARVE GAUNT HOLLOWED CHEEKS & TEMPLES!
-      const hollowL = sdEllipsoid(x, y, z, -0.145, -0.095, 0.115, 0.055, 0.075, 0.065);
-      const hollowR = sdEllipsoid(x, y, z, 0.145, -0.095, 0.115, 0.055, 0.075, 0.065);
-      d = smax(d, -hollowL, 0.032);
-      d = smax(d, -hollowR, 0.032);
+      // CARVE STARVED HOLLOW TEMPLES & SUNKEN CHEEK CAVITIES!
+      const hollowL = sdEllipsoid(x, y, z, -0.146, -0.098, 0.118, 0.060, 0.080, 0.072);
+      const hollowR = sdEllipsoid(x, y, z, 0.146, -0.098, 0.118, 0.060, 0.080, 0.072);
+      const templeL = sdEllipsoid(x, y, z, -0.168, 0.085, 0.075, 0.042, 0.062, 0.058);
+      const templeR = sdEllipsoid(x, y, z, 0.168, 0.085, 0.075, 0.042, 0.062, 0.058);
+      d = smax(d, -hollowL, 0.028);
+      d = smax(d, -hollowR, 0.028);
+      d = smax(d, -templeL, 0.025);
+      d = smax(d, -templeR, 0.025);
 
-      // CARVE SUNKEN SNARLING MOUTH CAVITY!
-      const mouth = sdEllipsoid(x, y, z, 0, -0.128, 0.175, 0.088, 0.044, 0.062);
-      d = smax(d, -mouth, 0.018);
+      // CARVE WIDE UNHINGED GAPING MOUTH CAVITY + TORN CHEEK RICTUS SLITS!
+      const mouth = sdEllipsoid(x, y, z, 0.003, -0.134, 0.178, 0.102, 0.056, 0.085);
+      const tearSlitL = sdTaperCapsule(x, y, z, -0.072, -0.125, 0.168, -0.132, -0.072, 0.132, 0.014, 0.008);
+      const tearSlitR = sdTaperCapsule(x, y, z, 0.076, -0.128, 0.168, 0.136, -0.078, 0.132, 0.014, 0.008);
+      d = smax(d, -mouth, 0.016);
+      d = smax(d, -tearSlitL, 0.012);
+      d = smax(d, -tearSlitR, 0.012);
 
       return d;
     };
 
     return polygonizeSdf(sdf, {
-      min: [-0.24, -0.29, -0.25],
-      max: [0.24, 0.31, 0.30],
-      step: isMobile ? 0.030 : 0.021,
+      min: [-0.24, -0.30, -0.25],
+      max: [0.24, 0.32, 0.30],
+      step: isMobile ? 0.028 : 0.020,
       // Front-projected spherical UV matching createMonsterFaceTexture (512x512, eyes at y=218, mouth at y=380)!
       uvMapper: (x, y, z) => {
         const phi = Math.atan2(x, Math.max(0.02, z)); // 0 dead center (+Z)

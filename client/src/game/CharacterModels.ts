@@ -4,8 +4,8 @@ import { SurvivorRole } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
 import { createCoatFabricTexture, createSurvivorFaceTexture } from './ProceduralTextures';
 import { getSculptedSurvivorHeadGeo, getSculptedSurvivorTorsoGeo } from './SdfSculpt';
-import { computeGroundedFootTarget, solveSagittalLegIK } from './TwoBoneIK';
-import { enhanceSurvivorClothMaterial } from './HorrorShaders';
+import { computeGroundedFootTarget, solveSagittalArmIK, solveSagittalLegIK } from './TwoBoneIK';
+import { enhanceHardSurfaceMaterial, enhanceSurvivorClothMaterial } from './HorrorShaders';
 
 const gltfLoader = new GLTFLoader();
 
@@ -195,8 +195,15 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
     roughness: 0.58,
   });
   const hairMat = new THREE.MeshStandardMaterial({ color: pal.hair, roughness: 0.76 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x2a2d33, metalness: 0.78, roughness: 0.28 });
-  const brassMat = new THREE.MeshStandardMaterial({ color: 0xd9ab4e, metalness: 0.86, roughness: 0.24 });
+  const metalMat = enhanceHardSurfaceMaterial(
+    new THREE.MeshStandardMaterial({ color: 0x2c3038, metalness: 0.84, roughness: 0.28 })
+  );
+  const brassMat = enhanceHardSurfaceMaterial(
+    new THREE.MeshStandardMaterial({ color: 0xd9ab4e, metalness: 0.88, roughness: 0.22 })
+  );
+  const tacticalArmorMat = enhanceHardSurfaceMaterial(
+    new THREE.MeshStandardMaterial({ color: 0x1c2026, metalness: 0.62, roughness: 0.36 })
+  );
 
   // Ground FX rings (outside bodyPivot so they stay flat on floor)
   const downedRing = new THREE.Mesh(
@@ -254,7 +261,7 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
   collar.rotation.x = Math.PI / 2 + 0.12;
   collar.position.set(0, 0.57, 0.01);
 
-  // Tailored double-breasted lapels, brass coat buttons & cinched leather waist belt with buckle
+  // Tailored double-breasted lapels, brass coat buttons & cinched leather waist belt with chamfered buckle
   const lapelL = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.22, 0.03), coatMat);
   lapelL.position.set(-0.075, 0.42, -0.145);
   lapelL.rotation.set(0.08, 0.18, -0.22);
@@ -266,8 +273,35 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
   belt.rotation.x = Math.PI / 2;
   belt.scale.set(1.06, 0.78, 1);
   belt.position.set(0, 0.14, 0);
-  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.044, 0.025), brassMat);
-  buckle.position.set(0, 0.14, -0.14);
+  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.046, 0.028), brassMat);
+  buckle.position.set(0, 0.14, -0.142);
+  const bucklePin = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.024, 0.032), metalMat);
+  bucklePin.position.set(0, 0.14, -0.144);
+
+  // Hard-surface tactical chest harness straps, hip utility pouches & shoulder comms radio!
+  [-0.095, 0.095].forEach((sx) => {
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.38, 0.018), leatherMat);
+    strap.position.set(sx, 0.35, -0.142);
+    const clasp = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.032, 0.026), metalMat);
+    clasp.position.set(sx, 0.24, -0.146);
+    torsoGroup.add(strap, clasp);
+  });
+  // Shoulder-mounted survival radio transceiver + whip antenna + green power LED
+  const radioBody = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.092, 0.034), tacticalArmorMat);
+  radioBody.position.set(-0.115, 0.44, -0.148);
+  const radioAnt = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.005, 0.14, 5), metalMat);
+  radioAnt.position.set(-0.132, 0.54, -0.148);
+  const radioLed = new THREE.Mesh(
+    new THREE.SphereGeometry(0.006, 5, 5),
+    new THREE.MeshBasicMaterial({ color: 0x34d399, fog: false })
+  );
+  radioLed.position.set(-0.096, 0.474, -0.166);
+  // Hard-surface metallic belt utility pouch on right hip
+  const hipPouch = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.1, 0.055), leatherMat);
+  hipPouch.position.set(0.168, 0.13, -0.05);
+  const pouchClasp = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.024, 0.062), brassMat);
+  pouchClasp.position.set(0.168, 0.15, -0.05);
+  torsoGroup.add(radioBody, radioAnt, radioLed, hipPouch, pouchClasp);
 
   [0.24, 0.34, 0.44].forEach((by) => {
     const btnL = new THREE.Mesh(new THREE.SphereGeometry(0.013, 6, 6), brassMat);
@@ -277,22 +311,26 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
     torsoGroup.add(btnL, btnR);
   });
 
-  torsoGroup.add(chest, collar, lapelL, lapelR, belt, buckle);
+  torsoGroup.add(chest, collar, lapelL, lapelR, belt, buckle, bucklePin);
 
   // Rounded pelvis/hips
   const hips = new THREE.Mesh(new THREE.SphereGeometry(0.175, 14, 10), pantsMat);
   hips.scale.set(1.06, 0.68, 0.82);
   torsoGroup.add(hips);
 
-  // Sculpted backpack with glowing role emblem
+  // Sculpted backpack with hard-surface metal frame, top carry rail & glowing role emblem
   const pack = new THREE.Mesh(new THREE.CapsuleGeometry(0.132, 0.22, 8, 12), packMat);
   pack.scale.set(1.14, 1.0, 0.66);
   pack.position.set(0, 0.28, 0.19);
   pack.castShadow = true;
+  const packRail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.022), metalMat);
+  packRail.position.set(0, 0.49, 0.2);
+  const packPlate = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.045, 0.032), tacticalArmorMat);
+  packPlate.position.set(0, 0.18, 0.265);
   const badge = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 10), glowAccentMat);
   badge.scale.set(1.5, 0.85, 0.4);
   badge.position.set(0, 0.38, 0.28);
-  torsoGroup.add(pack, badge);
+  torsoGroup.add(pack, packRail, packPlate, badge);
 
   // ---- ROLE-DISTINCT SILHOUETTE ACCESSORIES ----
   if (role === 'healer') {
@@ -547,19 +585,30 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
   handR.scale.set(0.88, 1.15, 0.72);
   handR.position.y = -0.245;
 
-  // Metallic handheld flashlight + Volumetric Light Beam Cone (100% coaxially aligned straight forward!)
+  // Hard-surface Tactical Handheld Flashlight + Volumetric Light Beam Cone (100% coaxially aligned straight forward!)
   const torchGroup = new THREE.Group();
   torchGroup.name = 'torchGroup';
   torchGroup.position.set(0, -0.24, 0);
 
-  const torch = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.021, 0.22, 10), metalMat);
-  torch.position.set(0, -0.09, 0);
+  const torchBody = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.02, 0.19, 10), metalMat);
+  torchBody.position.set(0, -0.075, 0);
+  // Flanged chamfered tactical head bezel + cooling collar ring + tail cap + red side toggle
+  const torchBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.024, 0.055, 8), tacticalArmorMat);
+  torchBezel.position.set(0, -0.185, 0);
+  const torchRing = new THREE.Mesh(new THREE.TorusGeometry(0.027, 0.0045, 6, 12), brassMat);
+  torchRing.rotation.x = Math.PI / 2;
+  torchRing.position.set(0, -0.16, 0);
+  const torchSwitch = new THREE.Mesh(
+    new THREE.BoxGeometry(0.01, 0.022, 0.01),
+    new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4, metalness: 0.2 })
+  );
+  torchSwitch.position.set(0.021, -0.125, 0);
   const lens = new THREE.Mesh(
-    new THREE.CircleGeometry(0.025, 10),
+    new THREE.CircleGeometry(0.029, 10),
     new THREE.MeshBasicMaterial({ color: 0xfff8dc, fog: false })
   );
   lens.name = 'flashlightLens';
-  lens.position.set(0, -0.205, 0);
+  lens.position.set(0, -0.214, 0);
   lens.rotation.x = Math.PI / 2;
 
   // ConeGeometry apex is at +Y (+height/2) and wide base at -Y (-height/2).
@@ -576,14 +625,14 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
   });
   const beam = new THREE.Mesh(beamGeo, beamMat);
   beam.name = 'flashlightBeam';
-  beam.position.set(0, -0.21, 0);
+  beam.position.set(0, -0.215, 0);
 
-  torchGroup.add(torch, lens, beam);
+  torchGroup.add(torchBody, torchBezel, torchRing, torchSwitch, lens, beam);
   forearmR.add(lowerArmR, cuffR, handR, torchGroup);
   armR.add(shoulderR, upperArmR, forearmR);
   torsoGroup.add(armR);
 
-  // ---- MULTI-JOINT LEGS (Hip Thigh + Knee Shin + Detailed Lace-Up Boots) ----
+  // ---- MULTI-JOINT LEGS (Hip Thigh + Knee Shin + Hard-Surface Knee Pads & Reinforced Combat Boots) ----
   const buildLeg = (side: -1 | 1) => {
     const leg = new THREE.Group();
     leg.name = side === -1 ? 'legL' : 'legR';
@@ -597,6 +646,10 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
     shin.name = side === -1 ? 'shinL' : 'shinR';
     shin.position.y = -0.36;
 
+    // Hard-surface contoured knee guard shell
+    const kneePad = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.088, 0.042), tacticalArmorMat);
+    kneePad.position.set(0, -0.015, -0.045);
+
     const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.18, 6, 10), pantsMat);
     calf.position.y = -0.11;
     const bootShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.052, 0.16, 10), shoeMat);
@@ -607,10 +660,14 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
     const shoe = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.11, 6, 10), shoeMat);
     shoe.rotation.x = Math.PI / 2;
     shoe.position.set(0, -0.34, -0.048);
+    // Steel-reinforced hard-surface boot toe-cap
+    const toeCap = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 6), metalMat);
+    toeCap.scale.set(1.02, 0.76, 0.88);
+    toeCap.position.set(0, -0.345, -0.118);
     const sole = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.026, 0.22), soleMat);
     sole.position.set(0, -0.385, -0.048);
 
-    shin.add(calf, bootShaft, bootStrap, shoe, sole);
+    shin.add(kneePad, calf, bootShaft, bootStrap, shoe, toeCap, sole);
     leg.add(thigh, shin);
     return leg;
   };
@@ -937,23 +994,27 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     headPitchOverride = 0.26;
     headYawOverride = Math.sin(t * 4.1) * 0.09;
 
-    // Both arms raised to chest/numpad height (~1.22m), angled inward toward the 3x4 keypad
-    armLPitch = 1.24 + tapL * 0.16;
+    // Analytical Two-Bone Arm IK reaching dynamically toward the 3x4 keypad buttons!
+    const armUpperLen = 0.24;
+    const armForeLen = 0.24;
+    const padIkL = solveSagittalArmIK(0.34 + tapL * 0.08, 0.08 - tapL * 0.05, armUpperLen, armForeLen, -1);
+    const padIkR = solveSagittalArmIK(0.34 + tapR * 0.08, 0.08 - tapR * 0.05, armUpperLen, armForeLen, -1);
+    armLPitch = padIkL.shoulderPitch;
     armLYaw = -0.22 + colL;
     armLRoll = -0.14;
-    forearmLPitch = 0.62 + tapL * 0.34;
+    forearmLPitch = padIkL.elbowPitch;
 
-    armRPitch = 1.24 + tapR * 0.16;
+    armRPitch = padIkR.shoulderPitch;
     armRYaw = 0.22 + colR;
     armRRoll = 0.14;
-    forearmRPitch = 0.62 + tapR * 0.34;
+    forearmRPitch = padIkR.elbowPitch;
 
     legLPitch = 0.08;
     shinLPitch = -0.12;
     legRPitch = -0.06;
     shinRPitch = -0.08;
   } else if (p.isChanneling) {
-    // Rescuing / Untying Blood Chair Ropes / Reviving Teammate / Opening Chest brisk two-hand motion!
+    // Rescuing / Untying Blood Chair Ropes / Reviving Teammate / Opening Chest brisk two-hand IK motion!
     const t = p.time;
     const tug = Math.sin(t * 7.8);
     const pull = Math.cos(t * 7.8);
@@ -961,12 +1022,14 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     torsoPitch = 0.26 + tug * 0.04;
     torsoYaw = tug * 0.08;
     headPitchOverride = 0.24;
-    armLPitch = 1.12 + tug * 0.26;
+    const chIkL = solveSagittalArmIK(0.31 + tug * 0.08, 0.15 - pull * 0.06, 0.24, 0.24, -1);
+    const chIkR = solveSagittalArmIK(0.31 - tug * 0.08, 0.15 + pull * 0.06, 0.24, 0.24, -1);
+    armLPitch = chIkL.shoulderPitch;
     armLYaw = -0.18 + pull * 0.08;
-    forearmLPitch = 0.62 + pull * 0.22;
-    armRPitch = 1.12 - tug * 0.26;
+    forearmLPitch = chIkL.elbowPitch;
+    armRPitch = chIkR.shoulderPitch;
     armRYaw = 0.18 - pull * 0.08;
-    forearmRPitch = 0.62 - pull * 0.22;
+    forearmRPitch = chIkR.elbowPitch;
     legLPitch = 0.16;
     shinLPitch = -0.26;
     legRPitch = -0.1;
@@ -1053,9 +1116,11 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     }
 
     if (p.isInjured) {
-      // Left arm clutches side while injured
-      armLPitch = 0.55;
-      forearmLPitch = 1.15;
+      // Analytical 2-bone arm IK: left hand clutches injured ribs tightly
+      const ribIk = solveSagittalArmIK(0.18, 0.28, 0.24, 0.24, -1);
+      armLPitch = ribIk.shoulderPitch;
+      armLYaw = -0.35;
+      forearmLPitch = ribIk.elbowPitch;
     } else {
       armLPitch = p.isCrouching ? 0.55 - sinP * 0.15 : -sinP * strideAmp * (p.isRunning ? 1.1 : 0.85);
       forearmLPitch = p.isCrouching
@@ -1065,9 +1130,17 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
         : 0.12;
     }
 
-    // Right arm holds flashlight smoothly forward horizontally (torch & beam align straight ahead along -Z!)
-    armRPitch = p.flashlightOn ? 1.48 + (moving ? sinP * 0.1 : 0) : sinP * strideAmp * 0.85;
-    forearmRPitch = p.flashlightOn ? 0.06 : moving ? 0.35 : 0.12;
+    // Analytical 2-bone Arm IK for tactical flashlight stance (natural bent elbow while keeping beam dead-level forward!)
+    if (p.flashlightOn) {
+      const aimBob = moving ? sinP * (p.isRunning ? 0.04 : 0.02) : Math.sin(p.time * 1.8) * 0.008;
+      const torchIk = solveSagittalArmIK(0.32 + aimBob, 0.27 - aimBob * 0.5, 0.24, 0.24, -1);
+      armRPitch = torchIk.shoulderPitch;
+      // Compensate torsoPitch slightly so the flashlight beam stays level horizontally down the corridor!
+      forearmRPitch = Math.max(0.25, 1.56 - torsoPitch * 0.72 - armRPitch);
+    } else {
+      armRPitch = sinP * strideAmp * 0.85;
+      forearmRPitch = moving ? 0.35 : 0.12;
+    }
   }
 
   const k = 12;

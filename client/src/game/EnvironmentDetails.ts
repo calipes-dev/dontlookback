@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CELL_SIZE, createRng, gridToWorld } from '@shared/mapGenerator';
 import { GeneratedMap } from '@shared/types';
 import { AmusementParkAnimHandles, buildOutdoorAmusementPark } from './AmusementParkBuilder';
+import { enhanceHardSurfaceMaterial, enhanceWetSurfaceMaterial } from './HorrorShaders';
 import {
   createBloodPoolTexture,
   createBloodWallStreakTexture,
@@ -34,11 +35,18 @@ function makeMaterials() {
   cctx.fillRect(0, 0, 64, 128);
   const coneAlphaTex = new THREE.CanvasTexture(coneCanvas);
 
-  // Fast MeshLambertMaterial for matte horror clutter (4x faster GPU shading than full Cook-Torrance PBR!)
+  // Hard-surface PBR metals + Wet-surface PBR shaders for realistic reflections under dynamic lights
   return {
-    darkMetal: new THREE.MeshLambertMaterial({ color: 0x262a30 }),
-    rustMetal: new THREE.MeshLambertMaterial({ color: 0x4f2c1b }),
-    copperPipe: new THREE.MeshLambertMaterial({ color: 0x6f3e26 }),
+    darkMetal: enhanceHardSurfaceMaterial(
+      new THREE.MeshStandardMaterial({ color: 0x2a2f36, metalness: 0.78, roughness: 0.36 })
+    ),
+    rustMetal: enhanceHardSurfaceMaterial(
+      new THREE.MeshStandardMaterial({ color: 0x57301e, metalness: 0.56, roughness: 0.56 })
+    ),
+    copperPipe: enhanceHardSurfaceMaterial(
+      new THREE.MeshStandardMaterial({ color: 0x7c462b, metalness: 0.74, roughness: 0.32 })
+    ),
+    archTrim: new THREE.MeshStandardMaterial({ color: 0x222022, metalness: 0.18, roughness: 0.78 }),
     woodDark: new THREE.MeshLambertMaterial({ color: 0x2a1d14 }),
     woodMid: new THREE.MeshLambertMaterial({ color: 0x4a3424 }),
     cork: new THREE.MeshLambertMaterial({ color: 0x6b4f34 }),
@@ -46,10 +54,12 @@ function makeMaterials() {
     cardboard: new THREE.MeshLambertMaterial({ color: 0x5d4732 }),
     redString: new THREE.MeshBasicMaterial({ color: 0xb91c1c }),
     redBox: new THREE.MeshLambertMaterial({ color: 0x6e1b1b }),
-    jarGlass: new THREE.MeshLambertMaterial({
+    jarGlass: new THREE.MeshStandardMaterial({
       color: 0x9ca996,
+      roughness: 0.12,
+      metalness: 0.25,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.48,
     }),
     rubber: new THREE.MeshLambertMaterial({ color: 0x18181b }),
     wax: new THREE.MeshLambertMaterial({ color: 0xd8cdb9 }),
@@ -72,16 +82,26 @@ function makeMaterials() {
     }),
     cable: new THREE.MeshLambertMaterial({ color: 0x141416 }),
     rope: new THREE.MeshLambertMaterial({ color: 0x4f3e2c }),
-    bloodPool: new THREE.MeshLambertMaterial({
-      map: bloodPoolTex,
-      transparent: true,
-      depthWrite: false,
-    }),
-    bloodWall: new THREE.MeshLambertMaterial({
-      map: bloodWallTex,
-      transparent: true,
-      depthWrite: false,
-    }),
+    bloodPool: enhanceWetSurfaceMaterial(
+      new THREE.MeshStandardMaterial({
+        map: bloodPoolTex,
+        transparent: true,
+        roughness: 0.12,
+        metalness: 0.22,
+        depthWrite: false,
+      }),
+      'blood'
+    ),
+    bloodWall: enhanceWetSurfaceMaterial(
+      new THREE.MeshStandardMaterial({
+        map: bloodWallTex,
+        transparent: true,
+        roughness: 0.18,
+        metalness: 0.16,
+        depthWrite: false,
+      }),
+      'blood'
+    ),
     spiderWeb: new THREE.MeshBasicMaterial({
       map: webTex,
       transparent: true,
@@ -95,18 +115,26 @@ function makeMaterials() {
     chalkboard: new THREE.MeshLambertMaterial({
       map: chalkTex,
     }),
-    mudPuddle: new THREE.MeshLambertMaterial({
-      map: mudTex,
-      transparent: true,
-      depthWrite: false,
-    }),
-    waterPuddle: new THREE.MeshStandardMaterial({
-      map: waterTex,
-      transparent: true,
-      roughness: 0.12,
-      metalness: 0.55,
-      depthWrite: false,
-    }),
+    mudPuddle: enhanceWetSurfaceMaterial(
+      new THREE.MeshStandardMaterial({
+        map: mudTex,
+        transparent: true,
+        roughness: 0.26,
+        metalness: 0.14,
+        depthWrite: false,
+      }),
+      'mud'
+    ),
+    waterPuddle: enhanceWetSurfaceMaterial(
+      new THREE.MeshStandardMaterial({
+        map: waterTex,
+        transparent: true,
+        roughness: 0.06,
+        metalness: 0.68,
+        depthWrite: false,
+      }),
+      'water'
+    ),
   };
 }
 
@@ -685,6 +713,11 @@ export function populateEnvironmentDetails(
   const paperMatrices: THREE.Matrix4[] = [];
   const bloodWallMatrices: THREE.Matrix4[] = [];
   const railMatrices: THREE.Matrix4[] = [];
+  // Procedural architecture InstancedMesh batches (pilasters, ceiling crown cornices, wall junction conduits)
+  const pilasterMatrices: THREE.Matrix4[] = [];
+  const pilasterCapMatrices: THREE.Matrix4[] = [];
+  const corniceMatrices: THREE.Matrix4[] = [];
+  const conduitMatrices: THREE.Matrix4[] = [];
   const dummy = new THREE.Object3D();
 
   const webGeo = new THREE.PlaneGeometry(1.35, 1.35);
@@ -729,10 +762,11 @@ export function populateEnvironmentDetails(
       // Skip all indoor ceiling beams, indoor spider webs & room walls on Outdoor Amusement Park!
       if (theme === 'amusement_park') continue;
 
-      if (theme === 'school' && gz % 2 === 0 && gx % 2 === 0) {
+      // Procedural overhead structural ceiling ribs / I-beams across all indoor themes
+      if (gz % 2 === 0 && gx % 2 === 0) {
         dummy.position.set(c.x, 3.41, c.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
+        dummy.rotation.set(0, theme === 'hospital' ? Math.PI / 2 : 0, 0);
+        dummy.scale.set(1, theme === 'underground' ? 1.25 : 1, 1);
         dummy.updateMatrix();
         beamMatrices.push(dummy.matrix.clone());
       }
@@ -765,6 +799,59 @@ export function populateEnvironmentDetails(
       const wallSouth = map.grid[gz + 1][gx] === 'wall';
       const wallWest = map.grid[gz][gx - 1] === 'wall';
       const wallEast = map.grid[gz][gx + 1] === 'wall';
+
+      // Procedural architectural wall pilasters & crown cornice trim along corridor edges
+      const pilasterStep = isMobile ? 3 : 2;
+      if ((gx + gz) % pilasterStep === 0) {
+        const pushPilaster = (px: number, pz: number, rotY: number) => {
+          dummy.position.set(px, 1.75, pz);
+          dummy.rotation.set(0, rotY, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          pilasterMatrices.push(dummy.matrix.clone());
+
+          // Chamfered architectural capital & base plinth
+          dummy.position.set(px, 3.32, pz);
+          dummy.scale.set(1.38, 1, 1.38);
+          dummy.updateMatrix();
+          pilasterCapMatrices.push(dummy.matrix.clone());
+
+          dummy.position.set(px, 0.18, pz);
+          dummy.scale.set(1.32, 1.25, 1.32);
+          dummy.updateMatrix();
+          pilasterCapMatrices.push(dummy.matrix.clone());
+        };
+
+        if (wallNorth) {
+          pushPilaster(c.x - CELL_SIZE * 0.45, c.z - CELL_SIZE * 0.47, 0);
+        } else if (wallSouth) {
+          pushPilaster(c.x + CELL_SIZE * 0.45, c.z + CELL_SIZE * 0.47, Math.PI);
+        }
+        if (wallWest) {
+          pushPilaster(c.x - CELL_SIZE * 0.47, c.z + CELL_SIZE * 0.45, Math.PI / 2);
+        } else if (wallEast) {
+          pushPilaster(c.x + CELL_SIZE * 0.47, c.z - CELL_SIZE * 0.45, -Math.PI / 2);
+        }
+      }
+
+      // Ceiling crown molding cornice along exposed north/west walls
+      if (!isMobile || (gx + gz) % 2 === 0) {
+        if (wallNorth) {
+          dummy.position.set(c.x, 3.41, c.z - CELL_SIZE * 0.47);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          corniceMatrices.push(dummy.matrix.clone());
+        }
+        if (wallWest) {
+          dummy.position.set(c.x - CELL_SIZE * 0.47, 3.41, c.z);
+          dummy.rotation.set(0, Math.PI / 2, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          corniceMatrices.push(dummy.matrix.clone());
+        }
+      }
+
       const webChance = isMobile ? 0.16 : 0.36;
       if (wallNorth && wallWest && rng() < webChance) {
         dummy.position.set(c.x - CELL_SIZE * 0.36, 2.9, c.z - CELL_SIZE * 0.36);
@@ -886,6 +973,13 @@ export function populateEnvironmentDetails(
             dummy.updateMatrix();
             pipeMatrices.push(dummy.matrix.clone());
           }
+        } else if (r > 0.56 && r < 0.68) {
+          // Hard-surface steel electrical conduit / junction box mounted on wall
+          dummy.position.set(c.x + (rng() - 0.5) * 0.9, 1.68, c.z + CELL_SIZE / 2 + 0.065);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          conduitMatrices.push(dummy.matrix.clone());
         } else if (pinboardsPlaced < 3 && r < 0.34) {
           const pb = buildPinboard(mats);
           pb.position.set(c.x, 1.85, c.z + CELL_SIZE / 2 + 0.04);
@@ -906,7 +1000,7 @@ export function populateEnvironmentDetails(
     }
   }
 
-  // Commit ALL InstancedMesh batches (~900 clutter objects -> ~10 draw calls total!)
+  // Commit ALL InstancedMesh batches (~1,300 architectural & clutter objects -> ~15 draw calls total!)
   const addBatch = (geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Matrix4[]) => {
     if (list.length === 0) return;
     const inst = new THREE.InstancedMesh(geo, mat, list.length);
@@ -918,7 +1012,7 @@ export function populateEnvironmentDetails(
   addBatch(new THREE.PlaneGeometry(3.4, 3.4), mats.mudPuddle, mudMatrices);
   addBatch(new THREE.PlaneGeometry(3.5, 3.5), mats.waterPuddle, waterMatrices);
   addBatch(new THREE.PlaneGeometry(1.5, 1.5), mats.bloodPool, bloodMatrices);
-  addBatch(beamGeo, mats.woodDark, beamMatrices);
+  addBatch(beamGeo, theme === 'underground' ? mats.darkMetal : mats.woodDark, beamMatrices);
   addBatch(new THREE.BoxGeometry(0.95, 0.02, 0.65), mats.darkMetal, grateMatrices);
   addBatch(rugGeo, mats.persianRug, rugMatrices);
   addBatch(new THREE.CylinderGeometry(0.014, 0.014, 2.8, 5), mats.cable, cableMatrices);
@@ -927,6 +1021,11 @@ export function populateEnvironmentDetails(
   addBatch(new THREE.BoxGeometry(0.22, 0.008, 0.3), mats.paper, paperMatrices);
   addBatch(new THREE.PlaneGeometry(1.4, 1.55), mats.bloodWall, bloodWallMatrices);
   addBatch(new THREE.BoxGeometry(CELL_SIZE, 0.11, 0.08), mats.woodMid, railMatrices);
+  // Procedural architecture batches
+  addBatch(new THREE.BoxGeometry(0.22, 3.46, 0.18), mats.archTrim, pilasterMatrices);
+  addBatch(new THREE.BoxGeometry(0.24, 0.18, 0.2), mats.darkMetal, pilasterCapMatrices);
+  addBatch(new THREE.BoxGeometry(CELL_SIZE, 0.14, 0.16), mats.archTrim, corniceMatrices);
+  addBatch(new THREE.BoxGeometry(0.28, 0.38, 0.12), mats.rustMetal, conduitMatrices);
 
   return { fans, parkAnims };
 }

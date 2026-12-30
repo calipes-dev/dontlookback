@@ -1,4 +1,4 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import { LocationTheme } from '@shared/types';
 
 function createGrimeCanvas(
@@ -575,233 +575,258 @@ export function createMonsterFaceTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Deep blackened sunken eye orbits + wrinkled heavy lids + BLAZING BRIGHT RED EYES + clotted blood tears!
+  // Deep blackened sunken eye orbits (uncanny asymmetric height & tilt!) + weeping black-crimson ichor!
   [
-    [176, 218, -1],
-    [336, 218, 1],
-  ].forEach(([ex, ey, dir]) => {
+    [174, 212, -1, 1.08],
+    [338, 224, 1, 0.95],
+  ].forEach(([ex, ey, dir, scale]) => {
     // Deep bruised hollow orbital socket
-    const eg = ctx.createRadialGradient(ex, ey, 16, ex, ey, 68);
-    eg.addColorStop(0, '#020102');
-    eg.addColorStop(0.6, 'rgba(12, 4, 7, 0.96)');
+    const eg = ctx.createRadialGradient(ex, ey, 16, ex, ey, 72 * scale);
+    eg.addColorStop(0, '#010001');
+    eg.addColorStop(0.58, 'rgba(10, 2, 5, 0.98)');
+    eg.addColorStop(0.84, 'rgba(28, 8, 12, 0.55)');
     eg.addColorStop(1, 'rgba(20, 10, 14, 0)');
     ctx.fillStyle = eg;
     ctx.beginPath();
-    ctx.ellipse(ex, ey + 4, 66, 54, dir * 0.08, 0, Math.PI * 2);
+    ctx.ellipse(ex, ey + 4, 70 * scale, 58 * scale, dir * 0.12, 0, Math.PI * 2);
     ctx.fill();
 
-    // Heavy drooping wrinkled upper eyelid fold
-    ctx.strokeStyle = 'rgba(12, 7, 8, 0.92)';
-    ctx.lineWidth = 3.2;
+    // Heavy drooping wrinkled upper eyelid fold + raw crimson lid rim
+    ctx.strokeStyle = 'rgba(10, 5, 6, 0.95)';
+    ctx.lineWidth = 3.6;
     ctx.beginPath();
-    ctx.arc(ex, ey - 4, 42, Math.PI * 1.12, Math.PI * 1.88);
+    ctx.arc(ex, ey - 4, 43 * scale, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(104, 12, 16, 0.72)';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(ex, ey + 2, 36 * scale, Math.PI * 0.08, Math.PI * 0.92);
     ctx.stroke();
 
-    // Deep radiating crow's feet wrinkles fanning across temples
-    ctx.strokeStyle = 'rgba(12, 7, 8, 0.85)';
-    ctx.lineWidth = 2.4;
+    // Deep radiating crow's feet wrinkles & dark necrotic fissures fanning across temples
+    ctx.strokeStyle = 'rgba(10, 5, 6, 0.88)';
+    ctx.lineWidth = 2.5;
     for (let cf = -3; cf <= 3; cf++) {
       ctx.beginPath();
       ctx.moveTo(ex + dir * 38, ey + cf * 4.5);
-      ctx.quadraticCurveTo(ex + dir * 64, ey + cf * 9, ex + dir * 88, ey + cf * 15);
+      ctx.quadraticCurveTo(ex + dir * 64, ey + cf * 9, ex + dir * 92, ey + cf * 16);
       ctx.stroke();
     }
 
     // Triple heavy sagging under-eye bags & papery lower lid creases
-    [12, 23, 34].forEach((offset, bIdx) => {
-      ctx.strokeStyle = `rgba(14, 8, 9, ${0.88 - bIdx * 0.14})`;
-      ctx.lineWidth = 3.0 - bIdx * 0.5;
+    [12, 23, 35].forEach((offset, bIdx) => {
+      ctx.strokeStyle = `rgba(12, 6, 7, ${0.9 - bIdx * 0.14})`;
+      ctx.lineWidth = 3.2 - bIdx * 0.5;
       ctx.beginPath();
-      ctx.arc(ex, ey + offset - 2, 40 + bIdx * 6, Math.PI * 0.14, Math.PI * 0.86);
+      ctx.arc(ex, ey + offset - 2, 41 + bIdx * 6, Math.PI * 0.14, Math.PI * 0.86);
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(175, 162, 142, 0.22)';
+      ctx.strokeStyle = 'rgba(175, 162, 142, 0.24)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(ex, ey + offset + 1, 40 + bIdx * 6, Math.PI * 0.16, Math.PI * 0.84);
+      ctx.arc(ex, ey + offset + 1, 41 + bIdx * 6, Math.PI * 0.16, Math.PI * 0.84);
       ctx.stroke();
     });
 
-    // Bloodshot dark sclera
-    ctx.fillStyle = '#1a0406';
+    // Bloodshot dark sclera with ruptured capillaries
+    ctx.fillStyle = '#180204';
     ctx.beginPath();
-    ctx.ellipse(ex, ey, 36, 25, dir * -0.06, 0, Math.PI * 2);
+    ctx.ellipse(ex, ey, 37 * scale, 26 * scale, dir * -0.08, 0, Math.PI * 2);
     ctx.fill();
 
     // Fiery blazing crimson-red glowing iris!
-    const redGlow = ctx.createRadialGradient(ex, ey, 2, ex, ey, 34);
-    redGlow.addColorStop(0, '#ffdede');
-    redGlow.addColorStop(0.24, '#ff1220');
-    redGlow.addColorStop(0.56, '#c80814');
-    redGlow.addColorStop(0.86, 'rgba(128, 6, 12, 0.72)');
-    redGlow.addColorStop(1, 'rgba(60, 0, 4, 0)');
+    const redGlow = ctx.createRadialGradient(ex, ey, 2, ex, ey, 34 * scale);
+    redGlow.addColorStop(0, '#ffe8e8');
+    redGlow.addColorStop(0.22, '#ff1220');
+    redGlow.addColorStop(0.55, '#c80814');
+    redGlow.addColorStop(0.84, 'rgba(128, 6, 12, 0.78)');
+    redGlow.addColorStop(1, 'rgba(50, 0, 4, 0)');
     ctx.fillStyle = redGlow;
     ctx.beginPath();
-    ctx.arc(ex, ey, 34, 0, Math.PI * 2);
+    ctx.arc(ex, ey, 34 * scale, 0, Math.PI * 2);
     ctx.fill();
 
-    // Sharp constricted manic pinpoint pupil + tiny glare
-    ctx.fillStyle = '#030001';
+    // Sharp constricted manic pinpoint pupil + chilling cold specular pinprick
+    ctx.fillStyle = '#020001';
     ctx.beginPath();
-    ctx.arc(ex, ey, 4.8, 0, Math.PI * 2);
+    ctx.arc(ex, ey, 4.4, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#ffe4e6';
+    ctx.fillStyle = '#fff1f2';
     ctx.beginPath();
-    ctx.arc(ex - 4.5, ey - 4.5, 2.4, 0, Math.PI * 2);
+    ctx.arc(ex - 4.5, ey - 4.5, 2.3, 0, Math.PI * 2);
     ctx.fill();
 
-    // Clotted dark crimson blood tears weeping through her cheek wrinkles
-    const tearGrad = ctx.createLinearGradient(ex, ey + 20, ex, ey + 135);
-    tearGrad.addColorStop(0, 'rgba(128, 5, 10, 0.95)');
-    tearGrad.addColorStop(0.6, 'rgba(84, 3, 7, 0.78)');
-    tearGrad.addColorStop(1, 'rgba(48, 2, 5, 0.08)');
+    // Heavy clotted dark black-crimson ichor tears weeping down through cheek wrinkles
+    const tearGrad = ctx.createLinearGradient(ex, ey + 18, ex, ey + 150);
+    tearGrad.addColorStop(0, 'rgba(96, 3, 7, 0.98)');
+    tearGrad.addColorStop(0.55, 'rgba(62, 2, 5, 0.85)');
+    tearGrad.addColorStop(1, 'rgba(32, 1, 3, 0.08)');
     ctx.fillStyle = tearGrad;
-    ctx.fillRect(ex - 6, ey + 20, 4.8, 96);
-    ctx.fillRect(ex + 4, ey + 22, 3.6, 72);
-    ctx.fillRect(ex - 14, ey + 24, 2.5, 48);
+    ctx.fillRect(ex - 7, ey + 18, 5.6, 115);
+    ctx.fillRect(ex + 3, ey + 20, 4.2, 86);
+    ctx.fillRect(ex - 16, ey + 24, 3.0, 58);
   });
 
-  // Crooked bony old-woman nose bridge, horizontal nose creases & dark flared nostrils
-  ctx.strokeStyle = 'rgba(14, 9, 9, 0.9)';
-  ctx.lineWidth = 3.2;
+  // Crooked bony old-woman nose bridge, horizontal nose creases & dark skeletal flared nostrils
+  ctx.strokeStyle = 'rgba(12, 7, 7, 0.92)';
+  ctx.lineWidth = 3.4;
   ctx.beginPath();
-  ctx.moveTo(246, 208);
-  ctx.quadraticCurveTo(232, 256, 224, 284);
-  ctx.moveTo(266, 208);
-  ctx.quadraticCurveTo(279, 256, 286, 284);
+  ctx.moveTo(245, 206);
+  ctx.quadraticCurveTo(230, 256, 222, 286);
+  ctx.moveTo(267, 206);
+  ctx.quadraticCurveTo(281, 256, 288, 286);
   ctx.stroke();
   for (let nb = 0; nb < 3; nb++) {
-    ctx.strokeStyle = 'rgba(14, 9, 9, 0.78)';
-    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = 'rgba(12, 7, 7, 0.82)';
+    ctx.lineWidth = 2.1;
     ctx.beginPath();
-    ctx.moveTo(238, 224 + nb * 9);
-    ctx.quadraticCurveTo(256, 220 + nb * 9, 274, 224 + nb * 9);
+    ctx.moveTo(236, 224 + nb * 9);
+    ctx.quadraticCurveTo(256, 219 + nb * 9, 276, 224 + nb * 9);
     ctx.stroke();
   }
-  ctx.fillStyle = '#060304';
+  ctx.fillStyle = '#040102';
   ctx.beginPath();
-  ctx.ellipse(240, 286, 9, 12, 0.35, 0, Math.PI * 2);
-  ctx.ellipse(272, 286, 9, 12, -0.35, 0, Math.PI * 2);
+  ctx.ellipse(239, 286, 10, 14, 0.35, 0, Math.PI * 2);
+  ctx.ellipse(273, 286, 10, 14, -0.35, 0, Math.PI * 2);
   ctx.fill();
 
   // Deep carved nasolabial old-hag folds + sagging jowl & cheek wrinkles!
-  ctx.strokeStyle = 'rgba(10, 6, 7, 0.92)';
-  ctx.lineWidth = 4.8;
+  ctx.strokeStyle = 'rgba(9, 5, 6, 0.94)';
+  ctx.lineWidth = 5.2;
   ctx.beginPath();
-  ctx.moveTo(218, 274);
-  ctx.quadraticCurveTo(154, 318, 134, 418);
-  ctx.moveTo(294, 274);
-  ctx.quadraticCurveTo(358, 318, 378, 418);
+  ctx.moveTo(216, 272);
+  ctx.quadraticCurveTo(150, 316, 128, 422);
+  ctx.moveTo(296, 272);
+  ctx.quadraticCurveTo(362, 316, 384, 422);
   ctx.stroke();
 
   // Secondary sagging cheek & marionette wrinkles fanning down jaw & chin
-  ctx.strokeStyle = 'rgba(14, 8, 9, 0.74)';
-  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = 'rgba(12, 7, 8, 0.78)';
+  ctx.lineWidth = 2.5;
   for (let cw = 0; cw < 4; cw++) {
     const off = cw * 14;
     ctx.beginPath();
-    ctx.moveTo(118 + off * 0.5, 290 + off);
-    ctx.quadraticCurveTo(106 + off * 0.4, 348 + off * 0.6, 128 + off * 0.5, 424);
-    ctx.moveTo(394 - off * 0.5, 290 + off);
-    ctx.quadraticCurveTo(406 - off * 0.4, 348 + off * 0.6, 384 - off * 0.5, 424);
+    ctx.moveTo(116 + off * 0.5, 288 + off);
+    ctx.quadraticCurveTo(104 + off * 0.4, 348 + off * 0.6, 126 + off * 0.5, 426);
+    ctx.moveTo(396 - off * 0.5, 288 + off);
+    ctx.quadraticCurveTo(408 - off * 0.4, 348 + off * 0.6, 386 - off * 0.5, 426);
     ctx.stroke();
   }
 
-  // Creepy wide sunken old-woman rictus snarl with necrotic blood-caked lips & jagged rotten teeth
-  ctx.fillStyle = '#040102';
+  // Terrifying wide torn rictus mouth cavity + cheek-splitting Glasgow scars extending back!
+  ctx.fillStyle = '#030001';
   ctx.beginPath();
-  ctx.moveTo(124, 336);
-  ctx.quadraticCurveTo(256, 314, 388, 336);
-  ctx.quadraticCurveTo(352, 444, 256, 448);
-  ctx.quadraticCurveTo(160, 444, 124, 336);
+  ctx.moveTo(108, 326);
+  ctx.quadraticCurveTo(256, 308, 404, 330);
+  ctx.quadraticCurveTo(364, 454, 256, 458);
+  ctx.quadraticCurveTo(148, 454, 108, 326);
   ctx.closePath();
   ctx.fill();
 
-  // Cracked bruised necrotic crimson-black lip border + dense vertical smoker's age wrinkles
-  ctx.strokeStyle = 'rgba(72, 14, 18, 0.94)';
-  ctx.lineWidth = 7;
+  // Raw lacerated torn cheek scars slashing outward from both mouth corners toward cheekbones!
+  ctx.strokeStyle = 'rgba(92, 6, 10, 0.95)';
+  ctx.lineWidth = 6.5;
+  ctx.beginPath();
+  ctx.moveTo(116, 334);
+  ctx.quadraticCurveTo(86, 312, 64, 286);
+  ctx.moveTo(396, 338);
+  ctx.quadraticCurveTo(426, 314, 448, 290);
+  ctx.stroke();
+  ctx.strokeStyle = '#090102';
+  ctx.lineWidth = 2.6;
   ctx.stroke();
 
-  for (let m = 0; m < 22; m++) {
-    const a = (m / 21) * Math.PI;
-    const mx = 138 + (m / 21) * 236;
-    ctx.strokeStyle = 'rgba(12, 7, 7, 0.78)';
-    ctx.lineWidth = 1.8;
+  // Cracked bruised necrotic crimson-black gum border + dense vertical age wrinkles
+  ctx.strokeStyle = 'rgba(84, 10, 14, 0.96)';
+  ctx.lineWidth = 7.5;
+  ctx.beginPath();
+  ctx.moveTo(108, 326);
+  ctx.quadraticCurveTo(256, 308, 404, 330);
+  ctx.quadraticCurveTo(364, 454, 256, 458);
+  ctx.quadraticCurveTo(148, 454, 108, 326);
+  ctx.closePath();
+  ctx.stroke();
+
+  for (let m = 0; m < 24; m++) {
+    const a = (m / 23) * Math.PI;
+    const mx = 128 + (m / 23) * 256;
+    ctx.strokeStyle = 'rgba(10, 5, 6, 0.82)';
+    ctx.lineWidth = 1.9;
     ctx.beginPath();
-    ctx.moveTo(mx, 304 + Math.sin(a) * 6);
-    ctx.lineTo(mx, 332 + Math.sin(a) * 6);
-    ctx.moveTo(mx, 442 - Math.sin(a) * 4);
-    ctx.lineTo(mx + ((m % 3) - 1) * 3, 474);
+    ctx.moveTo(mx, 298 + Math.sin(a) * 6);
+    ctx.lineTo(mx, 328 + Math.sin(a) * 6);
+    ctx.moveTo(mx, 448 - Math.sin(a) * 4);
+    ctx.lineTo(mx + ((m % 3) - 1) * 3, 480);
     ctx.stroke();
   }
 
   // Deep wrinkled chin clefts
   for (let ch = 0; ch < 3; ch++) {
-    ctx.strokeStyle = 'rgba(12, 7, 8, 0.76)';
-    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = 'rgba(10, 6, 7, 0.8)';
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(192 + ch * 12, 462 + ch * 12);
-    ctx.quadraticCurveTo(256, 474 + ch * 12, 320 - ch * 12, 462 + ch * 12);
+    ctx.moveTo(190 + ch * 12, 464 + ch * 12);
+    ctx.quadraticCurveTo(256, 476 + ch * 12, 322 - ch * 12, 464 + ch * 12);
     ctx.stroke();
   }
 
-  // Uneven decayed yellowed/blackened pointed rotten teeth + dark blood gums
-  const upperCount = 12;
+  // Uneven decayed yellowed/blackened jagged needle fangs + bloody exposed gums
+  const upperCount = 14;
   for (let i = 0; i < upperCount; i++) {
-    if (i === 4 || i === 8) continue;
+    if (i === 5 || i === 10) continue;
     const t = i / (upperCount - 1);
-    const tx = 146 + t * 220;
-    const curveY = 332 + Math.sin(t * Math.PI) * 14;
-    const toothLen = 26 + (i % 2) * 11 + Math.sin(t * Math.PI) * 14;
-    const halfW = 7.2;
-    ctx.fillStyle = i % 3 === 0 ? '#7a6849' : i % 3 === 1 ? '#b2a382' : '#52422d';
+    const tx = 132 + t * 248;
+    const curveY = 326 + Math.sin(t * Math.PI) * 14;
+    const toothLen = 28 + (i % 2) * 13 + Math.sin(t * Math.PI) * 14;
+    const halfW = 6.6;
+    ctx.fillStyle = i % 3 === 0 ? '#74603f' : i % 3 === 1 ? '#b4a37d' : '#4a3824';
     ctx.beginPath();
     ctx.moveTo(tx - halfW, curveY);
-    ctx.lineTo(tx + ((i % 3) - 1) * 2.5, curveY + toothLen);
+    ctx.lineTo(tx + ((i % 3) - 1) * 2.8, curveY + toothLen);
     ctx.lineTo(tx + halfW, curveY);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = '#120706';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#120505';
+    ctx.lineWidth = 1.9;
     ctx.stroke();
   }
 
-  const lowerCount = 11;
+  const lowerCount = 12;
   for (let i = 0; i < lowerCount; i++) {
-    if (i === 2 || i === 7) continue;
+    if (i === 2 || i === 8) continue;
     const t = i / (lowerCount - 1);
-    const tx = 158 + t * 196;
-    const curveY = 432 - Math.sin(t * Math.PI) * 6;
-    const toothLen = 20 + (i % 2) * 9 + Math.sin(t * Math.PI) * 10;
-    const halfW = 6.4;
-    ctx.fillStyle = i % 2 === 0 ? '#6e5c40' : '#a49474';
+    const tx = 146 + t * 220;
+    const curveY = 440 - Math.sin(t * Math.PI) * 6;
+    const toothLen = 22 + (i % 2) * 11 + Math.sin(t * Math.PI) * 11;
+    const halfW = 6.0;
+    ctx.fillStyle = i % 2 === 0 ? '#695538' : '#a69470';
     ctx.beginPath();
     ctx.moveTo(tx - halfW, curveY);
-    ctx.lineTo(tx, curveY - toothLen);
+    ctx.lineTo(tx + ((i % 2) - 0.5) * 3, curveY - toothLen);
     ctx.lineTo(tx + halfW, curveY);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = '#100606';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#100405';
+    ctx.lineWidth = 1.7;
     ctx.stroke();
   }
 
-  // Fresh crimson blood smear around mouth & dripping down wrinkled chin
-  const bloodSmear = ctx.createRadialGradient(256, 398, 12, 256, 412, 98);
-  bloodSmear.addColorStop(0, 'rgba(116, 6, 10, 0.78)');
-  bloodSmear.addColorStop(0.6, 'rgba(72, 3, 6, 0.46)');
+  // Fresh glistening crimson blood smear around torn mouth & dripping down wrinkled chin
+  const bloodSmear = ctx.createRadialGradient(256, 402, 12, 256, 416, 110);
+  bloodSmear.addColorStop(0, 'rgba(116, 4, 8, 0.84)');
+  bloodSmear.addColorStop(0.6, 'rgba(72, 2, 5, 0.52)');
   bloodSmear.addColorStop(1, 'rgba(48, 2, 5, 0)');
   ctx.fillStyle = bloodSmear;
-  ctx.fillRect(146, 340, 220, 168);
+  ctx.fillRect(126, 336, 260, 174);
 
-  for (let d = 0; d < 26; d++) {
-    const bx = 136 + Math.random() * 240;
-    const by = 325 + Math.random() * 145;
-    ctx.fillStyle = d % 2 === 0 ? 'rgba(114, 5, 9, 0.88)' : 'rgba(58, 2, 5, 0.9)';
+  for (let d = 0; d < 32; d++) {
+    const bx = 116 + Math.random() * 280;
+    const by = 320 + Math.random() * 155;
+    ctx.fillStyle = d % 2 === 0 ? 'rgba(114, 4, 8, 0.92)' : 'rgba(54, 1, 4, 0.92)';
     ctx.beginPath();
-    ctx.arc(bx, by, 2 + Math.random() * 5.2, 0, Math.PI * 2);
+    ctx.arc(bx, by, 2 + Math.random() * 5.4, 0, Math.PI * 2);
     ctx.fill();
     if (d % 3 === 0) {
-      ctx.fillRect(bx - 1.5, by, 3.2, 20 + Math.random() * 48);
+      ctx.fillRect(bx - 1.5, by, 3.2, 22 + Math.random() * 54);
     }
   }
 
@@ -811,7 +836,7 @@ export function createMonsterFaceTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-relief 3D wrinkle bump map for the Entity's old-woman face (carves deep light-catching skin folds!) */
+/** High-relief 3D wrinkle & scar bump map for the Entity's face (carves deep light-catching skin folds & cheek gashes!) */
 export function createMonsterFaceBumpTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -822,33 +847,33 @@ export function createMonsterFaceBumpTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, 512, 512);
 
   // Subtle leathery aged skin grain
-  for (let i = 0; i < 900; i++) {
-    const v = 112 + Math.floor(Math.random() * 34);
+  for (let i = 0; i < 1100; i++) {
+    const v = 108 + Math.floor(Math.random() * 40);
     ctx.fillStyle = `rgb(${v},${v},${v})`;
     ctx.fillRect(Math.random() * 512, Math.random() * 512, 3, 3);
   }
 
-  // Raised gaunt cheekbones & nose bridge
-  ctx.fillStyle = 'rgba(220, 220, 220, 0.58)';
+  // Raised gaunt bony cheekbones, brow ridge & crooked nose bridge
+  ctx.fillStyle = 'rgba(232, 232, 232, 0.65)';
   ctx.beginPath();
-  ctx.ellipse(164, 268, 42, 20, -0.28, 0, Math.PI * 2);
-  ctx.ellipse(348, 268, 42, 20, 0.28, 0, Math.PI * 2);
-  ctx.ellipse(256, 252, 16, 42, 0, 0, Math.PI * 2);
+  ctx.ellipse(162, 266, 44, 19, -0.28, 0, Math.PI * 2);
+  ctx.ellipse(350, 270, 44, 19, 0.28, 0, Math.PI * 2);
+  ctx.ellipse(256, 250, 15, 44, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Deep recessed eye sockets, hollow cheeks & open mouth
-  ctx.fillStyle = '#141414';
+  // Deep recessed asymmetric eye sockets, hollow cheeks & gaping mouth
+  ctx.fillStyle = '#0e0e0e';
   ctx.beginPath();
-  ctx.ellipse(176, 218, 50, 40, -0.08, 0, Math.PI * 2);
-  ctx.ellipse(336, 218, 50, 40, 0.08, 0, Math.PI * 2);
-  ctx.ellipse(136, 306, 46, 64, 0.26, 0, Math.PI * 2);
-  ctx.ellipse(376, 306, 46, 64, -0.26, 0, Math.PI * 2);
-  ctx.ellipse(256, 382, 114, 54, 0, 0, Math.PI * 2);
+  ctx.ellipse(174, 212, 54, 44, -0.1, 0, Math.PI * 2);
+  ctx.ellipse(338, 224, 50, 40, 0.1, 0, Math.PI * 2);
+  ctx.ellipse(134, 306, 48, 66, 0.26, 0, Math.PI * 2);
+  ctx.ellipse(378, 306, 48, 66, -0.26, 0, Math.PI * 2);
+  ctx.ellipse(256, 386, 126, 62, 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.lineCap = 'round';
   const carve = (draw: () => void, width: number) => {
-    ctx.strokeStyle = '#0e0e0e';
+    ctx.strokeStyle = '#0a0a0a';
     ctx.lineWidth = width;
     ctx.beginPath();
     draw();
@@ -861,46 +886,51 @@ export function createMonsterFaceBumpTexture(): THREE.CanvasTexture {
     carve(() => {
       ctx.moveTo(106 + inset, fy + 8);
       ctx.bezierCurveTo(182, fy - 11, 330, fy - 11, 406 - inset, fy + 8);
-    }, 4.8);
+    }, 5.2);
   }
 
   [236, 248, 256, 264, 276].forEach((gx, idx) => {
     carve(() => {
       ctx.moveTo(gx, 152);
       ctx.lineTo(gx + (idx - 2) * 4, 214);
-    }, 4.0);
+    }, 4.2);
   });
 
   [
-    [176, 218, -1],
-    [336, 218, 1],
+    [174, 212, -1],
+    [338, 224, 1],
   ].forEach(([ex, ey, dir]) => {
     for (let cf = -3; cf <= 3; cf++) {
       carve(() => {
         ctx.moveTo(ex + dir * 38, ey + cf * 4.5);
-        ctx.lineTo(ex + dir * 88, ey + cf * 15);
-      }, 3.4);
+        ctx.lineTo(ex + dir * 92, ey + cf * 16);
+      }, 3.6);
     }
-    [12, 23, 34].forEach((offset, bIdx) => {
+    [12, 23, 35].forEach((offset, bIdx) => {
       carve(() => {
-        ctx.arc(ex, ey + offset - 2, 40 + bIdx * 6, Math.PI * 0.14, Math.PI * 0.86);
-      }, 3.8);
+        ctx.arc(ex, ey + offset - 2, 41 + bIdx * 6, Math.PI * 0.14, Math.PI * 0.86);
+      }, 4.0);
     });
   });
 
+  // Deep nasolabial folds + torn cheek rictus gashes
   carve(() => {
-    ctx.moveTo(218, 274);
-    ctx.quadraticCurveTo(154, 318, 134, 418);
-    ctx.moveTo(294, 274);
-    ctx.quadraticCurveTo(358, 318, 378, 418);
-  }, 6.2);
+    ctx.moveTo(216, 272);
+    ctx.quadraticCurveTo(150, 316, 128, 422);
+    ctx.moveTo(296, 272);
+    ctx.quadraticCurveTo(362, 316, 384, 422);
+    ctx.moveTo(116, 334);
+    ctx.quadraticCurveTo(86, 312, 64, 286);
+    ctx.moveTo(396, 338);
+    ctx.quadraticCurveTo(426, 314, 448, 290);
+  }, 6.8);
 
-  for (let m = 0; m < 20; m++) {
-    const mx = 142 + (m / 19) * 228;
+  for (let m = 0; m < 22; m++) {
+    const mx = 132 + (m / 21) * 248;
     carve(() => {
-      ctx.moveTo(mx, 306);
-      ctx.lineTo(mx, 332);
-    }, 2.4);
+      ctx.moveTo(mx, 300);
+      ctx.lineTo(mx, 330);
+    }, 2.5);
   }
 
   const tex = new THREE.CanvasTexture(canvas);

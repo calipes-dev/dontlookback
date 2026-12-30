@@ -18,9 +18,10 @@ export const horrorShaderUniforms: HorrorShaderUniforms = {
 
 /**
  * Enhances the Entity's wrinkled old-woman face material with:
- * 1. Infinite-resolution procedural GLSL aged-skin pores, fine leather creases & bruised temple depth
- * 2. Subtle organic living-horror vertex jaw/cheek quiver during chases
- * 3. Anti-whiteout luminance compression so bright lights NEVER bleach her wrinkled skin white!
+ * 1. Infinite-resolution procedural GLSL necrotic cracks, leathery pores & asymmetric orbital depth
+ * 2. Wet glistening roughness modulation inside sunken eye hollows, weeping blood trails & gaping mouth
+ * 3. Living asymmetric muscle snarl quiver + crimson subsurface chase glow
+ * 4. Anti-whiteout luminance compression so bright lights NEVER bleach her horrifying face flat white!
  */
 export function enhanceEntityFaceMaterial(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
   mat.onBeforeCompile = (shader) => {
@@ -39,11 +40,13 @@ export function enhanceEntityFaceMaterial(mat: THREE.MeshStandardMaterial): THRE
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vEntLocalPos = position;
-        // Subtle living muscle snarl quiver on lower jaw/cheeks when chasing
-        float jawMask = smoothstep(-0.02, -0.18, position.y) * smoothstep(0.05, 0.18, position.z);
-        float quiver = sin(uTime * 19.0 + position.x * 24.0) * (0.002 + uChase * 0.0045);
-        transformed.y += quiver * jawMask;
-        transformed.z += abs(quiver) * 0.5 * jawMask;`
+        // Uncanny asymmetric muscle snarl & cheek/jaw tremor (intensifies sharply when chasing!)
+        float jawMask = smoothstep(-0.02, -0.19, position.y) * smoothstep(0.05, 0.20, position.z);
+        float browMask = smoothstep(0.03, 0.14, position.y) * smoothstep(0.10, 0.22, position.z);
+        float quiver = sin(uTime * 21.0 + position.x * 27.0) * (0.0024 + uChase * 0.0055);
+        float cheekTwitch = sin(uTime * 7.5) * pow(max(0.0, sin(uTime * 3.1)), 6.0) * 0.0055 * smoothstep(0.0, 0.14, position.x);
+        transformed.y += quiver * jawMask - cheekTwitch * browMask * 0.6;
+        transformed.z += abs(quiver) * 0.55 * jawMask + cheekTwitch * jawMask;`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -72,37 +75,58 @@ export function enhanceEntityFaceMaterial(mat: THREE.MeshStandardMaterial): THRE
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-        // Procedural multi-scale micro-wrinkles & leathery corpse pores (stays razor-sharp at extreme close-up!)
-        vec2 wp = vEntLocalPos.xy * vec2(34.0, 56.0);
-        float fineCrease = n2_ent(wp + vec2(0.0, sin(vEntLocalPos.x * 18.0) * 1.6));
-        float pores = n2_ent(vEntLocalPos.xy * 115.0);
-        float ridge = smoothstep(0.28, 0.72, fineCrease);
-        // Darken deep micro-wrinkles & subtle mottled necrotic patina
-        float wrinkleShade = mix(0.76, 1.04, ridge) * mix(0.9, 1.04, pores);
-        // Deepen orbital sockets & sunken cheek shadows even further for dramatic horror contrast
-        float socketL = 1.0 - smoothstep(0.032, 0.082, length(vEntLocalPos.xy - vec2(-0.072, 0.034)));
-        float socketR = 1.0 - smoothstep(0.032, 0.082, length(vEntLocalPos.xy - vec2(0.072, 0.034)));
-        float socketDark = 1.0 - 0.35 * max(socketL, socketR);
-        diffuseColor.rgb *= wrinkleShade * socketDark;
-        // Subtle pulsing blood-vein tint during chase
-        float vein = smoothstep(0.76, 0.92, n2_ent(vEntLocalPos.xy * 26.0 + vec2(0.0, uTime * 0.15)));
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 0.76, 0.78), vein * (0.2 + uChase * 0.25));`
+        // Multi-scale necrotic fissures, dried corpse skin cracks & fine leather pores
+        vec2 wp = vEntLocalPos.xy * vec2(36.0, 58.0);
+        float fineCrease = n2_ent(wp + vec2(0.0, sin(vEntLocalPos.x * 21.0) * 1.9));
+        float pores = n2_ent(vEntLocalPos.xy * 124.0);
+        float cracks = 1.0 - abs(n2_ent(vEntLocalPos.xy * 28.0 + vec2(3.1, 1.7)) * 2.0 - 1.0);
+        float crackLine = smoothstep(0.84, 0.97, cracks);
+        float ridge = smoothstep(0.26, 0.74, fineCrease);
+        float wrinkleShade = mix(0.68, 1.05, ridge) * mix(0.88, 1.05, pores) * (1.0 - crackLine * 0.42);
+
+        // Asymmetric sunken eye cavities & deeply hollowed mouth/cheek shadows (uncanny horror proportions!)
+        float socketL = 1.0 - smoothstep(0.030, 0.088, length((vEntLocalPos.xy - vec2(-0.074, 0.038)) * vec2(1.0, 1.15)));
+        float socketR = 1.0 - smoothstep(0.028, 0.084, length((vEntLocalPos.xy - vec2(0.071, 0.029)) * vec2(1.05, 1.05)));
+        float mouthCav = 1.0 - smoothstep(0.036, 0.105, length((vEntLocalPos.xy - vec2(0.004, -0.132)) * vec2(0.76, 1.45)));
+        float cavityDark = (1.0 - 0.56 * max(socketL, socketR)) * (1.0 - 0.62 * mouthCav);
+        diffuseColor.rgb *= wrinkleShade * cavityDark;
+
+        // Weeping wet dark blood/ichor streaks from both sockets & torn mouth corners
+        float tearL = exp(-pow((vEntLocalPos.x + 0.068) * 34.0, 2.0)) * smoothstep(0.035, -0.11, vEntLocalPos.y) * smoothstep(-0.19, -0.05, vEntLocalPos.y);
+        float tearR = exp(-pow((vEntLocalPos.x - 0.066) * 32.0, 2.0)) * smoothstep(0.028, -0.12, vEntLocalPos.y) * smoothstep(-0.20, -0.04, vEntLocalPos.y);
+        float ichorMask = clamp((tearL + tearR) * (0.65 + 0.35 * fineCrease) + mouthCav * 0.55, 0.0, 1.0);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.18, 0.015, 0.02), ichorMask * 0.72);
+
+        // Pulsing bruised veins & crimson subsurface chase flush
+        float vein = smoothstep(0.74, 0.91, n2_ent(vEntLocalPos.xy * 28.0 + vec2(0.0, uTime * 0.18)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.16, 0.66, 0.70), vein * (0.24 + uChase * 0.34));`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        // Glistening wet ichor inside eyes, tears & snarling mouth so flashlight catches a sickening wet sheen!
+        float wetSockL = 1.0 - smoothstep(0.028, 0.075, length(vEntLocalPos.xy - vec2(-0.074, 0.038)));
+        float wetSockR = 1.0 - smoothstep(0.028, 0.075, length(vEntLocalPos.xy - vec2(0.071, 0.029)));
+        float wetMouth = 1.0 - smoothstep(0.040, 0.105, length((vEntLocalPos.xy - vec2(0.004, -0.132)) * vec2(0.78, 1.35)));
+        float wetFace = clamp(max(max(wetSockL, wetSockR), wetMouth), 0.0, 1.0);
+        roughnessFactor = mix(roughnessFactor, 0.16, wetFace * 0.85);`
       )
       .replace(
         '#include <opaque_fragment>',
-        `// Soft highlight shoulder compression so bright lights NEVER wash her wrinkled skin to flat white!
-        outgoingLight = outgoingLight / (vec3(1.0) + outgoingLight * 0.42);
+        `// Subtle eerie crimson subsurface rim glow when chasing + anti-whiteout highlight shoulder
+        outgoingLight += vec3(0.06, 0.004, 0.005) * uChase;
+        outgoingLight = outgoingLight / (vec3(1.0) + outgoingLight * 0.40);
         #include <opaque_fragment>`
       );
   };
-  mat.customProgramCacheKey = () => 'dlb_entity_face_v1';
+  mat.customProgramCacheKey = () => 'dlb_entity_face_v2';
   return mat;
 }
 
 /**
  * Enhances the Entity's tattered Victorian mourning gown with:
  * 1. Live GPU vertex cloth hem billowing & eerie ghost-wind sway (zero CPU vertex cost!)
- * 2. Procedural mud/blood-soaked decay darkening toward the ragged hem
+ * 2. Procedural mud/blood-soaked decay darkening & wet sheen toward the ragged hem
  */
 export function enhanceEntityRobeMaterial(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
   mat.onBeforeCompile = (shader) => {
@@ -139,17 +163,24 @@ export function enhanceEntityRobeMaterial(mat: THREE.MeshStandardMaterial): THRE
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-        // Grimy blood-stained hem fade near the floor
-        float hemGrime = 1.0 - smoothstep(0.12, 0.72, vRobeY);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.03, 0.04), hemGrime * 0.62);`
+        // Grimy wet blood-soaked hem fade near the floor
+        float hemGrime = 1.0 - smoothstep(0.12, 0.76, vRobeY);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15, 0.02, 0.03), hemGrime * 0.68);`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float hemWet = 1.0 - smoothstep(0.12, 0.58, vRobeY);
+        roughnessFactor = mix(roughnessFactor, 0.28, hemWet * 0.7);`
       );
   };
-  mat.customProgramCacheKey = () => 'dlb_entity_robe_v1';
+  mat.customProgramCacheKey = () => 'dlb_entity_robe_v2';
   return mat;
 }
 
 /**
- * Enhances Survivor coat/clothing material with lightweight procedural fabric weave & lower-hem grime!
+ * Enhances Survivor coat/clothing material with lightweight procedural fabric weave,
+ * moisture darkening near hem, and subtle rim contrast.
  */
 export function enhanceSurvivorClothMaterial(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
   mat.onBeforeCompile = (shader) => {
@@ -174,13 +205,241 @@ export function enhanceSurvivorClothMaterial(mat: THREE.MeshStandardMaterial): T
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-        // Crisp woven tweed cross-hatch micro-texture + subtle horror dirt near coat hem
-        float weave = sin(vClothPos.x * 160.0) * sin(vClothPos.y * 160.0) * 0.055;
-        float hemDirt = 1.0 - smoothstep(-0.12, 0.14, vClothPos.y);
+        // Crisp woven tweed cross-hatch micro-texture + subtle damp mud/grime near coat hem
+        float weave = sin(vClothPos.x * 165.0) * sin(vClothPos.y * 165.0) * 0.06;
+        float hemDirt = 1.0 - smoothstep(-0.12, 0.16, vClothPos.y);
         diffuseColor.rgb *= (1.0 + weave);
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.58, hemDirt * 0.55);`
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.52, hemDirt * 0.6);`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float hemDamp = 1.0 - smoothstep(-0.12, 0.12, vClothPos.y);
+        roughnessFactor = mix(roughnessFactor, 0.45, hemDamp * 0.45);`
       );
   };
-  mat.customProgramCacheKey = () => 'dlb_surv_cloth_v1';
+  mat.customProgramCacheKey = () => 'dlb_surv_cloth_v2';
   return mat;
 }
+
+/**
+ * Wet Surface PBR Shader for Water puddles, Wet Mud, and Fresh/Pooled Blood!
+ * Implements physically-inspired wet surface shading:
+ * - Animated concentric drip/rain ripples in world space (water & fresh blood)
+ * - Darkened saturated wet albedo (water lowers diffuse bounce by 30-50%)
+ * - Ultra-low glossy roughness + grazing-angle Fresnel wet reflection glint!
+ */
+export function enhanceWetSurfaceMaterial(
+  mat: THREE.MeshStandardMaterial,
+  kind: 'water' | 'mud' | 'blood'
+): THREE.MeshStandardMaterial {
+  const isWater = kind === 'water';
+  const isBlood = kind === 'blood';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = horrorShaderUniforms.uTime;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vWetWorldPos;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 wetWp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          wetWp = instanceMatrix * wetWp;
+        #endif
+        wetWp = modelMatrix * wetWp;
+        vWetWorldPos = wetWp.xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        varying vec3 vWetWorldPos;
+        float wetHash(vec2 p) {
+          p = fract(p * vec2(234.34, 435.345));
+          p += dot(p, p + 34.23);
+          return fract(p.x * p.y);
+        }
+        float wetRipple(vec2 wp, float t) {
+          vec2 cell = floor(wp * 0.72);
+          vec2 f = fract(wp * 0.72) - 0.5;
+          float h = wetHash(cell);
+          float phase = fract(t * 0.42 + h);
+          float d = length(f - (vec2(h, fract(h * 17.3)) - 0.5) * 0.35);
+          float ring = sin((d - phase * 0.55) * 44.0) * exp(-d * 9.0) * (1.0 - phase);
+          return ring;
+        }`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float rip = ${isWater ? 'wetRipple(vWetWorldPos.xz, uTime) + wetRipple(vWetWorldPos.xz + 2.3, uTime * 1.17) * 0.65' : isBlood ? 'wetRipple(vWetWorldPos.xz * 1.4, uTime * 0.55) * 0.35' : '0.0'};
+        float mudGrain = sin(vWetWorldPos.x * 19.0) * cos(vWetWorldPos.z * 21.0) * 0.5 + 0.5;
+        // Physically darkened wet albedo with subtle ripple specular shimmer
+        ${
+          isWater
+            ? `diffuseColor.rgb = mix(diffuseColor.rgb * 0.68, vec3(0.28, 0.42, 0.54), clamp(rip * 0.38, 0.0, 0.45));`
+            : isBlood
+            ? `diffuseColor.rgb = mix(diffuseColor.rgb * 0.64, vec3(0.45, 0.03, 0.04), clamp(rip * 0.25 + 0.12, 0.0, 0.5));`
+            : `diffuseColor.rgb *= mix(0.62, 0.86, mudGrain);`
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float wetVar = sin(vWetWorldPos.x * 4.5 + vWetWorldPos.z * 3.8) * 0.5 + 0.5;
+        ${
+          isWater
+            ? `roughnessFactor = clamp(0.05 + abs(sin(vWetWorldPos.x * 14.0 + uTime * 2.2)) * 0.05, 0.04, 0.14);`
+            : isBlood
+            ? `roughnessFactor = mix(0.08, 0.22, wetVar);`
+            : `roughnessFactor = mix(0.18, 0.44, wetVar);`
+        }`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `// Subtle grazing-angle Fresnel wet clearcoat sheen so puddles & blood gleam under flashlight beams
+        vec3 wetViewDir = normalize(vViewPosition);
+        float wetFresnel = pow(1.0 - clamp(abs(dot(normal, wetViewDir)), 0.0, 1.0), 3.2);
+        vec3 wetTint = ${
+          isWater
+            ? 'vec3(0.22, 0.34, 0.46)'
+            : isBlood
+            ? 'vec3(0.30, 0.04, 0.05)'
+            : 'vec3(0.14, 0.11, 0.09)'
+        };
+        outgoingLight += wetTint * wetFresnel * ${isWater ? '0.52' : isBlood ? '0.38' : '0.24'};
+        #include <opaque_fragment>`
+      );
+  };
+  mat.customProgramCacheKey = () => `dlb_wet_${kind}_v1`;
+  return mat;
+}
+
+/**
+ * Hard-Surface Metallic PBR Shader for tactical survivor gear, pipes, grates, cleavers & iron restraints:
+ * Adds brushed-metal micro-anisotropy, edge-wear specular highlights, and crevice grime!
+ */
+export function enhanceHardSurfaceMaterial(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vHsPos;
+        varying vec3 vHsNorm;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vHsPos = position;
+        vHsNorm = normalize(normal);`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vHsPos;
+        varying vec3 vHsNorm;`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        // Brushed metallic grain + subtle chamfer edge-wear sheen
+        float brush = sin(vHsPos.y * 190.0 + vHsPos.x * 35.0) * 0.045;
+        float bevel = pow(1.0 - abs(vHsNorm.y), 2.0) * 0.09;
+        diffuseColor.rgb *= (0.96 + brush + bevel);`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float grime = sin(vHsPos.x * 24.0) * cos(vHsPos.z * 24.0) * 0.08;
+        roughnessFactor = clamp(roughnessFactor + grime, 0.14, 0.85);`
+      );
+  };
+  mat.customProgramCacheKey = () => 'dlb_hardsurface_v1';
+  return mat;
+}
+
+/**
+ * Architectural Color, Dampness & Ambient-Occlusion Shadow Shader for Floors & Walls:
+ * - Walls: realistic floor-base rising damp + dark crevice AO near floor & ceiling cornice
+ * - Floors: coherent humid damp streaks with lowered glossy roughness & deeper color contrast
+ */
+export function enhanceArchitectureMaterial(
+  mat: THREE.MeshStandardMaterial,
+  kind: 'floor' | 'wall'
+): THREE.MeshStandardMaterial {
+  const isWall = kind === 'wall';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vArchWorldPos;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 archWp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          archWp = instanceMatrix * archWp;
+        #endif
+        archWp = modelMatrix * archWp;
+        vArchWorldPos = archWp.xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vArchWorldPos;`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        ${
+          isWall
+            ? `
+        // Wall-base rising damp + dark AO crevice at floor & ceiling cornice
+        float baseDamp = 1.0 - smoothstep(0.0, 0.85, vArchWorldPos.y);
+        float topAO = smoothstep(2.85, 3.5, vArchWorldPos.y);
+        float grimeNoise = sin(vArchWorldPos.x * 1.7 + vArchWorldPos.z * 1.9) * cos(vArchWorldPos.y * 3.1) * 0.5 + 0.5;
+        diffuseColor.rgb *= (1.0 - baseDamp * (0.28 + grimeNoise * 0.14)) * (1.0 - topAO * 0.24);`
+            : `
+        // Coherent floor damp patches & subtle architectural shadow mottling
+        float dampPatch = smoothstep(0.32, 0.82,
+          sin(vArchWorldPos.x * 0.42 + cos(vArchWorldPos.z * 0.37)) * 0.5 +
+          cos(vArchWorldPos.z * 0.51 - sin(vArchWorldPos.x * 0.29)) * 0.5
+        );
+        diffuseColor.rgb *= mix(1.0, 0.72, dampPatch * 0.55);`
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        ${
+          isWall
+            ? `
+        float wallWet = 1.0 - smoothstep(0.0, 0.72, vArchWorldPos.y);
+        roughnessFactor = mix(roughnessFactor, 0.42, wallWet * 0.45);`
+            : `
+        float floorWet = smoothstep(0.34, 0.82,
+          sin(vArchWorldPos.x * 0.42 + cos(vArchWorldPos.z * 0.37)) * 0.5 +
+          cos(vArchWorldPos.z * 0.51 - sin(vArchWorldPos.x * 0.29)) * 0.5
+        );
+        roughnessFactor = mix(roughnessFactor, 0.26, floorWet * 0.72);`
+        }`
+      );
+  };
+  mat.customProgramCacheKey = () => `dlb_arch_${kind}_v1`;
+  return mat;
+}
+

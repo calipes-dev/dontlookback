@@ -66,6 +66,58 @@ export function solveSagittalLegIK(
   };
 }
 
+export interface TwoBoneArmAngles {
+  shoulderPitch: number;
+  elbowPitch: number;
+}
+
+/**
+ * Solves a 2-bone sagittal arm (shoulder -> elbow -> wrist) in the Y-Z plane with anatomical
+ * backward/downward elbow bend (exact opposite flexion direction from a knee!).
+ *
+ * - `targetForward`: wrist distance forward along the character's facing axis (> 0 = in front).
+ * - `targetDown`: wrist vertical drop below shoulder joint (> 0 = below shoulder, < 0 = raised above).
+ * - `facingSign`: -1 for Survivors (facing -Z), +1 for Entity (facing +Z).
+ */
+export function solveSagittalArmIK(
+  targetForward: number,
+  targetDown: number,
+  upperLen: number,
+  foreLen: number,
+  facingSign: 1 | -1
+): TwoBoneArmAngles {
+  const maxReach = (upperLen + foreLen) * 0.985;
+  const minReach = Math.abs(upperLen - foreLen) + 0.04;
+  const rawDist = Math.hypot(targetForward, targetDown);
+  const d = Math.max(minReach, Math.min(maxReach, rawDist));
+
+  const baseAngle = Math.atan2(targetForward, targetDown);
+
+  const cosShoulderOff = Math.max(
+    -1,
+    Math.min(1, (upperLen * upperLen + d * d - foreLen * foreLen) / (2 * upperLen * d))
+  );
+  const shoulderOff = Math.acos(cosShoulderOff);
+
+  const cosElbowInt = Math.max(
+    -1,
+    Math.min(1, (upperLen * upperLen + foreLen * foreLen - d * d) / (2 * upperLen * foreLen))
+  );
+  const elbowBend = Math.PI - Math.acos(cosElbowInt); // 0 = straight, >0 = elbow bent forward/up
+
+  const shoulderForwardAngle = baseAngle - shoulderOff;
+  if (facingSign === -1) {
+    return {
+      shoulderPitch: shoulderForwardAngle,
+      elbowPitch: elbowBend,
+    };
+  }
+  return {
+    shoulderPitch: -shoulderForwardAngle,
+    elbowPitch: -elbowBend,
+  };
+}
+
 /**
  * Generates grounded cyclic foot targets (forward offset & vertical lift) for a 2-legged stride.
  * - During the stance half-cycle (`phase` in [0, PI]), the foot plants firmly at `lift = 0`
