@@ -378,11 +378,11 @@ export class HorrorScene {
         targetRatio = Math.min(dpr, 1.5);
         aniso = Math.min(4, maxAniso);
       } else {
-        // Ultra on Mobile / iPad: true crisp Retina sharpness (up to 2x DPR) + soft shadows!
-        targetRatio = Math.min(dpr, 2.0);
+        // Ultra on Mobile / iPad: crisp Retina sharpness (1.65x DPR) + lightweight 512px shadows (smooth 60 FPS!)
+        targetRatio = Math.min(dpr, 1.65);
         enableShadows = true;
-        shadowSize = 768;
-        aniso = Math.min(8, maxAniso);
+        shadowSize = 512;
+        aniso = Math.min(4, maxAniso);
       }
     } else {
       if (quality === 'low') {

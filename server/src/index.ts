@@ -32,12 +32,19 @@ app.use((req, res, next) => {
 });
 
 const server = http.createServer(app);
+// Disable Nagle's algorithm on every TCP connection so small ~500B game packets never wait 40ms!
+server.on('connection', (tcpSocket) => {
+  tcpSocket.setNoDelay(true);
+  tcpSocket.setKeepAlive(true, 15_000);
+});
+
 const io = new Server(server, {
   cors: {
     origin: corsOrigin,
     methods: ['GET', 'POST'],
   },
   perMessageDeflate: false,
+  httpCompression: false,
   pingInterval: 12000,
   pingTimeout: 10000,
   maxHttpBufferSize: 1e5,
@@ -164,6 +171,11 @@ io.on('connection', (socket) => {
 
   socket.on('ping_check', (cb) => {
     if (typeof cb === 'function') cb();
+  });
+
+  // Ultra-light raw ping echo (zero Socket.IO ack envelope overhead)
+  socket.on('p', (ts: number) => {
+    socket.emit('q', ts);
   });
 
   socket.on('find_match', ({ playerName, playerToken }: { playerName: string; playerToken?: string }, cb) => {

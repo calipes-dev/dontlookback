@@ -35,9 +35,11 @@ class SoundEngine {
   private chaseIntensity = 0; // 0..1
   private proximityTension = 0; // 0..1
   private nextHeartbeatAt = 0;
+  private lastVocalAt = 0;
   private activeSfxCount = 0;
-  private readonly maxConcurrentSfx = 18;
+  private readonly maxConcurrentSfx = isMobileAudioDevice() ? 10 : 16;
   private noiseBuffer: AudioBuffer | null = null;
+  private speakerHighpass: BiquadFilterNode | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -61,25 +63,37 @@ class SoundEngine {
       this.musicGain = this.ctx.createGain();
       this.sfxGain = this.ctx.createGain();
 
-      // Master dynamics compressor keeps loud mobile boost punchy & clean without harsh clipping
+      // Speaker-protection high-pass removes sub-bass rumble that makes tiny phone speakers rattle/crackle
+      this.speakerHighpass = this.ctx.createBiquadFilter();
+      this.speakerHighpass.type = 'highpass';
+      this.speakerHighpass.frequency.value = isMobileAudioDevice() ? 65 : 35;
+      this.speakerHighpass.Q.value = 0.707;
+
+      // Clean brickwall limiter guarantees summed SFX + music NEVER clip into broken-speaker static
       this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = isMobileAudioDevice() ? -14 : -10;
-      this.compressor.knee.value = 18;
-      this.compressor.ratio.value = 6;
-      this.compressor.attack.value = 0.003;
-      this.compressor.release.value = 0.16;
+      this.compressor.threshold.value = -6;
+      this.compressor.knee.value = 6;
+      this.compressor.ratio.value = 16;
+      this.compressor.attack.value = 0.002;
+      this.compressor.release.value = 0.12;
 
       this.musicGain.connect(this.masterGain);
       this.sfxGain.connect(this.masterGain);
-      this.masterGain.connect(this.compressor);
+      this.masterGain.connect(this.speakerHighpass);
+      this.speakerHighpass.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
 
-      // Pre-generate 2 seconds of white noise
+      // Pre-generate 1.5s of warm pink-filtered noise (eliminates harsh white-noise static hiss!)
       const sampleRate = this.ctx.sampleRate;
-      this.noiseBuffer = this.ctx.createBuffer(1, sampleRate * 2, sampleRate);
+      this.noiseBuffer = this.ctx.createBuffer(1, Math.floor(sampleRate * 1.5), sampleRate);
       const data = this.noiseBuffer.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
       for (let i = 0; i < data.length; i++) {
-        data[i] = Math.random() * 2 - 1;
+        const white = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + white * 0.029;
+        b1 = 0.985 * b1 + white * 0.032;
+        b2 = 0.95 * b2 + white * 0.048;
+        data[i] = Math.max(-0.5, Math.min(0.5, (b0 + b1 + b2 + white * 0.14) * 0.55));
       }
 
       this.preloadJumpscareBuffer();
@@ -113,29 +127,36 @@ class SoundEngine {
   private applySettings(): void {
     if (!this.ctx || !this.masterGain || !this.musicGain || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    // Boost mobile gain (2.6x through master compressor) to counter tiny phone speakers & mobile mic ducking!
-    const mobileBoost = isMobileAudioDevice() ? 2.6 : 1.15;
+    // Clean, distortion-free gain ceiling so mobile phone speakers stay loud yet crystal-clear (zero clipping!)
+    const mobileBoost = isMobileAudioDevice() ? 1.25 : 1.05;
     const master = this.settings.muted ? 0 : this.settings.masterVolume * mobileBoost;
     this.masterGain.gain.setTargetAtTime(master, now, 0.05);
     this.musicGain.gain.setTargetAtTime(this.settings.musicVolume, now, 0.05);
     this.sfxGain.gain.setTargetAtTime(this.settings.sfxVolume, now, 0.05);
   }
 
+  private lastListenerUpdateAt = 0;
+
   public updateListener(x: number, y: number, z: number, yaw: number): void {
-    if (!this.ctx) return;
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastListenerUpdateAt < 50) return;
+    this.lastListenerUpdateAt = nowMs;
+
     const l = this.ctx.listener;
+    const now = this.ctx.currentTime;
     const fx = -Math.sin(yaw);
     const fz = -Math.cos(yaw);
     if (l.positionX) {
-      l.positionX.value = x;
-      l.positionY.value = y;
-      l.positionZ.value = z;
-      l.forwardX.value = fx;
-      l.forwardY.value = 0;
-      l.forwardZ.value = fz;
-      l.upX.value = 0;
-      l.upY.value = 1;
-      l.upZ.value = 0;
+      l.positionX.setTargetAtTime(x, now, 0.025);
+      l.positionY.setTargetAtTime(y, now, 0.025);
+      l.positionZ.setTargetAtTime(z, now, 0.025);
+      l.forwardX.setTargetAtTime(fx, now, 0.025);
+      l.forwardY.setTargetAtTime(0, now, 0.025);
+      l.forwardZ.setTargetAtTime(fz, now, 0.025);
+      l.upX.setTargetAtTime(0, now, 0.025);
+      l.upY.setTargetAtTime(1, now, 0.025);
+      l.upZ.setTargetAtTime(0, now, 0.025);
     } else {
       l.setPosition(x, y, z);
       l.setOrientation(fx, 0, fz, 0, 1, 0);
@@ -214,27 +235,21 @@ class SoundEngine {
         return;
       }
 
-      // Tension / Approach: clean deep sub-pressure + eerie bowed ghostly horror strings (NO buzzy sawtooth!)
+      // Tension / Approach: clean warm sub-pressure + haunting soft ghostly horror strings (NO static, NO buzz!)
       if (this.chaseIntensity < 0.5) {
-        const subVol = 0.08 + this.proximityTension * 0.18;
-        this.playDroneTone(55.0, 1.9, subVol, 'sine', 140);
-        // Haunting high dissonant violin/glass harmonic swell as Entity closes in
-        if (this.proximityTension > 0.22) {
-          const stringVol = 0.025 + this.proximityTension * 0.055;
-          this.playDroneTone(523.25, 1.7, stringVol, 'sine', 1800);
-          this.playDroneTone(554.37, 1.7, stringVol * 0.78, 'triangle', 1400);
+        const subVol = 0.05 + this.proximityTension * 0.11;
+        this.playDroneTone(65.41, 1.8, subVol, 'sine', 160);
+        // Haunting high ghostly glass-violin harmonic swell as Entity closes in
+        if (this.proximityTension > 0.25) {
+          const stringVol = 0.018 + this.proximityTension * 0.036;
+          this.playDroneTone(523.25, 1.6, stringVol, 'sine', 1500);
+          this.playDroneTone(554.37, 1.6, stringVol * 0.7, 'sine', 1400);
         }
-        this.playHeartbeat(0.18 + this.proximityTension * 0.35);
       } else {
-        // Intense Chase Music: clean deep sub-bass + shrieking horror violin dissonance + pounding heartbeat!
-        this.playDroneTone(55.0, 1.5, 0.26, 'sine', 150);
-        this.playDroneTone(440.0, 1.35, 0.09, 'triangle', 1900);
-        this.playDroneTone(466.16, 1.35, 0.085, 'triangle', 1900); // tense minor-second horror strings
-        this.playDroneTone(622.25, 0.9, 0.05, 'sine', 2400); // eerie tritone overtone
-        this.playHeartbeat(0.55);
-        window.setTimeout(() => this.playHeartbeat(0.45), 350);
-        window.setTimeout(() => this.playHeartbeat(0.5), 700);
-        window.setTimeout(() => this.playHeartbeat(0.4), 1050);
+        // Intense Chase Music: clean bass pressure + tense minor-second horror strings (heartbeat driven cleanly by setTension)
+        this.playDroneTone(65.41, 1.4, 0.15, 'sine', 170);
+        this.playDroneTone(440.0, 1.3, 0.06, 'sine', 1600);
+        this.playDroneTone(466.16, 1.3, 0.055, 'triangle', 1400);
       }
     }
   }
@@ -267,39 +282,67 @@ class SoundEngine {
 
     osc.start(now);
     osc.stop(now + duration + 0.05);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
   }
 
   private playHeartbeat(volume: number): void {
     if (!this.ctx || !this.musicGain) return;
+    const safeVol = Math.min(0.36, volume * 0.62);
     const now = this.ctx.currentTime;
-    // Deep sub-thump
+    // Clean warm heartbeat thump (stays above 60Hz so tiny phone speakers never rattle)
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(78, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.16);
-    gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.frequency.setValueAtTime(92, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.15);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(safeVol, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
     osc.connect(gain);
     gain.connect(this.musicGain);
     osc.start(now);
-    osc.stop(now + 0.2);
+    osc.stop(now + 0.19);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
 
-    // Upper-bass harmonic punch so heartbeat is clearly audible on phone speakers!
+    // Soft upper-bass thump for crisp mobile clarity
     const punch = this.ctx.createOscillator();
     const punchGain = this.ctx.createGain();
-    punch.type = 'triangle';
-    punch.frequency.setValueAtTime(155, now);
-    punch.frequency.exponentialRampToValueAtTime(68, now + 0.12);
-    punchGain.gain.setValueAtTime(volume * 0.55, now);
-    punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    punch.type = 'sine';
+    punch.frequency.setValueAtTime(150, now);
+    punch.frequency.exponentialRampToValueAtTime(76, now + 0.11);
+    punchGain.gain.setValueAtTime(0.001, now);
+    punchGain.gain.linearRampToValueAtTime(safeVol * 0.45, now + 0.012);
+    punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
     punch.connect(punchGain);
     punchGain.connect(this.musicGain);
     punch.start(now);
-    punch.stop(now + 0.15);
+    punch.stop(now + 0.14);
+    punch.onended = () => {
+      try {
+        punch.disconnect();
+        punchGain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
   }
 
-  private createDestination(x?: number, z?: number): AudioNode | null {
+  private createDestination(x?: number, z?: number, ttlSec = 1.6): AudioNode | null {
     if (!this.ctx || !this.sfxGain) return null;
     if (this.activeSfxCount >= this.maxConcurrentSfx) return null;
     if (x === undefined || z === undefined) {
@@ -307,7 +350,7 @@ class SoundEngine {
     }
     const mobile = isMobileAudioDevice();
     const panner = this.ctx.createPanner();
-    // equalpower avoids HRTF 5dB attenuation on mobile phone speakers
+    // equalpower avoids HRTF 5dB attenuation & heavy convolution CPU on mobile
     panner.panningModel = mobile ? 'equalpower' : 'HRTF';
     panner.distanceModel = 'inverse';
     panner.refDistance = mobile ? 3.8 : 2.4;
@@ -317,6 +360,14 @@ class SoundEngine {
     panner.positionY.value = 1.2;
     panner.positionZ.value = z;
     panner.connect(this.sfxGain);
+    // Always disconnect temporary PannerNodes once their sound ends (prevents mobile audio-thread lag!)
+    window.setTimeout(() => {
+      try {
+        panner.disconnect();
+      } catch {
+        // ignore
+      }
+    }, Math.max(300, Math.round(ttlSec * 1000) + 180));
     return panner;
   }
 
@@ -330,11 +381,11 @@ class SoundEngine {
   public playFootstep(surface: SurfaceType, isRunning: boolean, x?: number, z?: number): void {
     this.init();
     if (!this.ctx || !this.noiseBuffer) return;
-    const dest = this.createDestination(x, z);
+    const dest = this.createDestination(x, z, 0.35);
     if (!dest) return;
 
     const now = this.ctx.currentTime;
-    const vol = isRunning ? 0.34 : 0.16;
+    const vol = isRunning ? 0.28 : 0.14;
     this.trackVoice(0.15);
 
     const src = this.ctx.createBufferSource();
@@ -345,33 +396,33 @@ class SoundEngine {
 
     if (surface === 'water') {
       filter.type = 'bandpass';
-      filter.frequency.value = 1550 + Math.random() * 350;
-      filter.Q.value = 1.4;
+      filter.frequency.value = 1450 + Math.random() * 300;
+      filter.Q.value = 1.2;
     } else if (surface === 'mud') {
       filter.type = 'bandpass';
-      filter.frequency.value = 480 + Math.random() * 140;
-      filter.Q.value = 2.8;
+      filter.frequency.value = 460 + Math.random() * 120;
+      filter.Q.value = 2.0;
     } else if (surface === 'grass') {
       filter.type = 'lowpass';
-      filter.frequency.value = 920 + Math.random() * 200;
+      filter.frequency.value = 880 + Math.random() * 180;
     } else if (surface === 'tile') {
       filter.type = 'bandpass';
-      filter.frequency.value = 1400 + Math.random() * 300;
-      filter.Q.value = 2.5;
+      filter.frequency.value = 1350 + Math.random() * 260;
+      filter.Q.value = 1.8;
     } else if (surface === 'metal') {
       filter.type = 'bandpass';
-      filter.frequency.value = 2200 + Math.random() * 400;
-      filter.Q.value = 6.0;
+      filter.frequency.value = 2000 + Math.random() * 350;
+      filter.Q.value = 3.2;
     } else if (surface === 'wood') {
       filter.type = 'lowpass';
-      filter.frequency.value = 550 + Math.random() * 150;
+      filter.frequency.value = 540 + Math.random() * 140;
     } else {
       filter.type = 'lowpass';
-      filter.frequency.value = 750 + Math.random() * 150;
+      filter.frequency.value = 720 + Math.random() * 140;
     }
 
-    const adjVol = surface === 'grass' ? vol * 0.55 : surface === 'water' || surface === 'mud' ? vol * 1.15 : vol;
-    const dur = surface === 'water' ? 0.19 : surface === 'mud' ? 0.17 : 0.11;
+    const adjVol = surface === 'grass' ? vol * 0.55 : surface === 'water' || surface === 'mud' ? vol * 1.1 : vol;
+    const dur = surface === 'water' ? 0.18 : surface === 'mud' ? 0.16 : 0.11;
     gain.gain.setValueAtTime(adjVol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
@@ -384,201 +435,150 @@ class SoundEngine {
   public playCreatureStep(x: number, z: number): void {
     this.init();
     if (!this.ctx) return;
-    const dest = this.createDestination(x, z);
+    const dest = this.createDestination(x, z, 0.4);
     if (!dest) return;
     const now = this.ctx.currentTime;
-    this.trackVoice(0.28);
+    this.trackVoice(0.26);
 
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(110, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(54, now + 0.2);
 
-    gain.gain.setValueAtTime(0.75, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.36, now + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
 
     osc.connect(gain);
     gain.connect(dest);
     osc.start(now);
-    osc.stop(now + 0.26);
+    osc.stop(now + 0.25);
 
-    // Mid-low thud layer so monster footsteps cut clearly through mobile speakers
+    // Warm mid-low thud layer so monster footsteps cut clearly through mobile speakers without distortion
     const mid = this.ctx.createOscillator();
     const midGain = this.ctx.createGain();
-    mid.type = 'sine';
-    mid.frequency.setValueAtTime(195, now);
-    mid.frequency.exponentialRampToValueAtTime(78, now + 0.15);
-    midGain.gain.setValueAtTime(0.42, now);
-    midGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    mid.type = 'triangle';
+    mid.frequency.setValueAtTime(185, now);
+    mid.frequency.exponentialRampToValueAtTime(84, now + 0.14);
+    midGain.gain.setValueAtTime(0.001, now);
+    midGain.gain.linearRampToValueAtTime(0.2, now + 0.01);
+    midGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     mid.connect(midGain);
     midGain.connect(dest);
     mid.start(now);
-    mid.stop(now + 0.18);
+    mid.stop(now + 0.17);
   }
 
   public playCreatureVocal(type: 'creature_breath' | 'creature_growl' | 'creature_roar', x: number, z: number): void {
     this.init();
-    if (!this.ctx || !this.noiseBuffer) return;
-    const dest = this.createDestination(x, z);
+    if (!this.ctx) return;
+    // Prevent overlapping vocals from stacking & clipping mobile speakers
+    const nowMs = performance.now();
+    if (nowMs - this.lastVocalAt < 850) return;
+    this.lastVocalAt = nowMs;
+
+    const dur = type === 'creature_breath' ? 0.8 : type === 'creature_growl' ? 0.95 : 1.05;
+    const dest = this.createDestination(x, z, dur + 0.25);
     if (!dest) return;
     const now = this.ctx.currentTime;
+    this.trackVoice(dur + 0.1);
 
     if (type === 'creature_breath') {
-      // Cold, hollow ghostly exhale / whisper rasp
-      this.trackVoice(0.95);
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
+      // Soft, eerie hollow phantom sigh — pure smooth low-passed sine tones (ZERO static/noise!)
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(680, now);
+      lp.connect(dest);
 
-      const bodyBp = this.ctx.createBiquadFilter();
-      bodyBp.type = 'bandpass';
-      bodyBp.frequency.setValueAtTime(640, now);
-      bodyBp.frequency.exponentialRampToValueAtTime(420, now + 0.85);
-      bodyBp.Q.value = 4.2;
-
-      const airBp = this.ctx.createBiquadFilter();
-      airBp.type = 'bandpass';
-      airBp.frequency.setValueAtTime(1950, now);
-      airBp.Q.value = 3.5;
-
-      const bodyGain = this.ctx.createGain();
-      bodyGain.gain.setValueAtTime(0.001, now);
-      bodyGain.gain.linearRampToValueAtTime(0.24, now + 0.28);
-      bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.88);
-
-      const airGain = this.ctx.createGain();
-      airGain.gain.setValueAtTime(0.001, now);
-      airGain.gain.linearRampToValueAtTime(0.12, now + 0.22);
-      airGain.gain.exponentialRampToValueAtTime(0.001, now + 0.82);
-
-      src.connect(bodyBp);
-      bodyBp.connect(bodyGain);
-      bodyGain.connect(dest);
-
-      src.connect(airBp);
-      airBp.connect(airGain);
-      airGain.connect(dest);
-
-      src.start(now, Math.random() * 0.4, 0.92);
-      return;
-    }
-
-    if (type === 'creature_growl') {
-      // Chilling ghostly mourning moan + hollow throat rasp (clean spectral audio, zero buzz!)
-      const dur = 1.05;
-      this.trackVoice(dur + 0.35);
-
-      // Subtle eerie hallway echo
-      const delay = this.ctx.createDelay(0.6);
-      delay.delayTime.value = 0.2;
-      const wet = this.ctx.createGain();
-      wet.gain.value = 0.34;
-      delay.connect(wet);
-      wet.connect(dest);
-
-      // Layer 1: Hollow raspy whisper-hiss swept through vocal formant bandpass
-      const raspSrc = this.ctx.createBufferSource();
-      raspSrc.buffer = this.noiseBuffer;
-      const raspFilter = this.ctx.createBiquadFilter();
-      raspFilter.type = 'bandpass';
-      raspFilter.frequency.setValueAtTime(920, now);
-      raspFilter.frequency.exponentialRampToValueAtTime(480, now + dur);
-      raspFilter.Q.value = 5.5;
-      const raspGain = this.ctx.createGain();
-      raspGain.gain.setValueAtTime(0.001, now);
-      raspGain.gain.linearRampToValueAtTime(0.24, now + 0.2);
-      raspGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-      raspSrc.connect(raspFilter);
-      raspFilter.connect(raspGain);
-      raspGain.connect(dest);
-      raspGain.connect(delay);
-      raspSrc.start(now, Math.random() * 0.5, dur + 0.05);
-
-      // Layer 2: Detuned haunting ghostly mourning vocal formants (minor-second chill)
-      [278, 294].forEach((startFreq, i) => {
+      [
+        { f0: 310, f1: 215, vol: 0.11 },
+        { f0: 465, f1: 322, vol: 0.045 },
+      ].forEach(({ f0, f1, vol }) => {
         if (!this.ctx) return;
         const osc = this.ctx.createOscillator();
-        const bp = this.ctx.createBiquadFilter();
         const g = this.ctx.createGain();
-        osc.type = i === 0 ? 'sine' : 'triangle';
-        osc.frequency.setValueAtTime(startFreq, now);
-        osc.frequency.exponentialRampToValueAtTime(startFreq * 0.76, now + dur);
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(620, now);
-        bp.Q.value = 2.4;
-        g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(i === 0 ? 0.16 : 0.1, now + 0.18);
-        g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-        osc.connect(bp);
-        bp.connect(g);
-        g.connect(dest);
-        g.connect(delay);
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f0, now);
+        osc.frequency.exponentialRampToValueAtTime(f1, now + dur);
+        g.gain.setValueAtTime(0.0005, now);
+        g.gain.linearRampToValueAtTime(vol, now + 0.24);
+        g.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+        osc.connect(g);
+        g.connect(lp);
         osc.start(now);
-        osc.stop(now + dur + 0.05);
+        osc.stop(now + dur + 0.04);
       });
       return;
     }
 
-    // creature_roar: Spine-tingling spectral banshee shriek / chase wail (NO buzzing sawtooth!)
-    const dur = 1.2;
-    this.trackVoice(dur + 0.4);
+    if (type === 'creature_growl') {
+      // Chilling clean ghostly mourning moan (2 detuned low-passed voices — ZERO buzz, ZERO static, ZERO lag!)
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(640, now);
+      lp.connect(dest);
 
-    const delay = this.ctx.createDelay(0.6);
-    delay.delayTime.value = 0.18;
-    const wet = this.ctx.createGain();
-    wet.gain.value = 0.38;
-    delay.connect(wet);
-    wet.connect(dest);
+      [
+        { f0: 248, f1: 184, vol: 0.14, wave: 'sine' as OscillatorType },
+        { f0: 263, f1: 196, vol: 0.075, wave: 'triangle' as OscillatorType },
+      ].forEach(({ f0, f1, vol, wave }) => {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = wave;
+        osc.frequency.setValueAtTime(f0, now);
+        osc.frequency.exponentialRampToValueAtTime(f1, now + dur);
+        g.gain.setValueAtTime(0.0005, now);
+        g.gain.linearRampToValueAtTime(vol, now + 0.18);
+        g.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+        osc.connect(g);
+        g.connect(lp);
+        osc.start(now);
+        osc.stop(now + dur + 0.04);
+      });
+      return;
+    }
 
-    // Layer 1: Piercing air-shriek noise sweep
-    const shriekSrc = this.ctx.createBufferSource();
-    shriekSrc.buffer = this.noiseBuffer;
-    const shriekBp = this.ctx.createBiquadFilter();
-    shriekBp.type = 'bandpass';
-    shriekBp.frequency.setValueAtTime(1950, now);
-    shriekBp.frequency.exponentialRampToValueAtTime(980, now + dur);
-    shriekBp.Q.value = 4.0;
-    const shriekGain = this.ctx.createGain();
-    shriekGain.gain.setValueAtTime(0.001, now);
-    shriekGain.gain.linearRampToValueAtTime(0.32, now + 0.09);
-    shriekGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    shriekSrc.connect(shriekBp);
-    shriekBp.connect(shriekGain);
-    shriekGain.connect(dest);
-    shriekGain.connect(delay);
-    shriekSrc.start(now, Math.random() * 0.4, dur + 0.05);
+    // creature_roar: Spine-tingling clean ghostly banshee wail + warm low swell (ZERO white noise / static!)
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1450, now);
+    lp.connect(dest);
 
-    // Layer 2: Dissonant ghostly banshee wail harmonics
-    [620, 662, 1180].forEach((f, i) => {
+    [
+      { f0: 510, peak: 615, end: 350, vol: 0.14, wave: 'sine' as OscillatorType },
+      { f0: 542, peak: 652, end: 374, vol: 0.08, wave: 'triangle' as OscillatorType },
+    ].forEach(({ f0, peak, end, vol, wave }) => {
       if (!this.ctx) return;
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
-      osc.type = i === 2 ? 'sine' : 'triangle';
-      osc.frequency.setValueAtTime(f * 0.88, now);
-      osc.frequency.exponentialRampToValueAtTime(f * 1.12, now + 0.16);
-      osc.frequency.exponentialRampToValueAtTime(f * 0.64, now + dur);
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(i === 2 ? 0.09 : 0.17, now + 0.08);
-      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.type = wave;
+      osc.frequency.setValueAtTime(f0, now);
+      osc.frequency.exponentialRampToValueAtTime(peak, now + 0.15);
+      osc.frequency.exponentialRampToValueAtTime(end, now + dur);
+      g.gain.setValueAtTime(0.0005, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.09);
+      g.gain.exponentialRampToValueAtTime(0.0005, now + dur);
       osc.connect(g);
-      g.connect(dest);
-      g.connect(delay);
+      g.connect(lp);
       osc.start(now);
-      osc.stop(now + dur + 0.05);
+      osc.stop(now + dur + 0.04);
     });
 
-    // Layer 3: Clean horror sub-impact swell
+    // Clean warm horror bass swell (above 58Hz so phone speaker stays clean)
     const sub = this.ctx.createOscillator();
     const subG = this.ctx.createGain();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(92, now);
-    sub.frequency.exponentialRampToValueAtTime(42, now + 0.65);
-    subG.gain.setValueAtTime(0.32, now);
-    subG.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+    sub.frequency.setValueAtTime(102, now);
+    sub.frequency.exponentialRampToValueAtTime(58, now + 0.55);
+    subG.gain.setValueAtTime(0.001, now);
+    subG.gain.linearRampToValueAtTime(0.16, now + 0.04);
+    subG.gain.exponentialRampToValueAtTime(0.0005, now + 0.62);
     sub.connect(subG);
     subG.connect(dest);
     sub.start(now);
-    sub.stop(now + 0.72);
+    sub.stop(now + 0.65);
   }
 
   /** Suspenseful 5-4-3-2-1 match start countdown tick / begin horn */

@@ -1,14 +1,15 @@
 import { Server } from 'socket.io';
 import { GameEngine } from '../../shared/GameEngine.js';
 import {
-  needsFullKeyframe,
-  packCompactTick,
+  captureWorldSnapshot,
+  needsFullKeyframeFast,
+  packCompactTickFast,
+  WorldSnapshot,
 } from '../../shared/netSync.js';
-import { RoomStatePayload } from '../../shared/types.js';
 import { recordLeaderboardResults } from './db.js';
 
 export class GameRoom extends GameEngine {
-  private lastBroadcastState: RoomStatePayload | null = null;
+  private lastWorldSnap: WorldSnapshot | null = null;
   private tickSeq = 0;
   private ticksSinceKeyframe = 0;
   public lastActivityAt = Date.now();
@@ -23,24 +24,26 @@ export class GameRoom extends GameEngine {
       {
         onBroadcastState: (state) => {
           this.tickSeq++;
+          // Reliable WebSockets never drop packets, so only send full 9KB keyframes on structural
+          // changes (join/leave/role/phase/map) or every 300 ticks (~15s) to avoid 2s TCP bursts!
           const forceFull =
-            needsFullKeyframe(this.lastBroadcastState, state) ||
-            this.ticksSinceKeyframe >= 40;
+            needsFullKeyframeFast(this.lastWorldSnap, state) ||
+            this.ticksSinceKeyframe >= 300;
 
           if (forceFull) {
             this.ticksSinceKeyframe = 0;
-            this.lastBroadcastState = structuredClone(state);
+            this.lastWorldSnap = captureWorldSnapshot(state);
             io.to(code).emit('room_state', state);
             return;
           }
 
           this.ticksSinceKeyframe++;
-          const { tick, worldChanged } = packCompactTick(
+          const { tick, worldChanged, nextSnap } = packCompactTickFast(
             state,
             this.tickSeq,
-            this.lastBroadcastState
+            this.lastWorldSnap
           );
-          this.lastBroadcastState = structuredClone(state);
+          this.lastWorldSnap = nextSnap;
 
           // Reliable tiny delta if any door/pallet/chair/chest/trap changed
           if (worldChanged) {

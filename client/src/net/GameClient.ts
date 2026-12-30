@@ -178,11 +178,14 @@ export class GameClient {
     if (resetBaseline || this.smoothedPing === null) {
       this.smoothedPing = sample;
     } else {
-      // Smooth jitter with EMA while clamping single-packet outlier spikes so ping feels steady & accurate
+      // Favor true network floor when latency drops & clamp single-frame UI/GC spikes upward
       const delta = sample - this.smoothedPing;
-      const clampedDelta =
-        delta > 0 ? Math.min(delta, Math.max(45, this.smoothedPing * 0.7)) : delta;
-      this.smoothedPing = Math.max(1, Math.round(this.smoothedPing + clampedDelta * 0.3));
+      if (delta < 0) {
+        this.smoothedPing = Math.max(1, Math.round(this.smoothedPing + delta * 0.45));
+      } else {
+        const clampedDelta = Math.min(delta, Math.max(30, this.smoothedPing * 0.45));
+        this.smoothedPing = Math.max(1, Math.round(this.smoothedPing + clampedDelta * 0.22));
+      }
     }
     this.callbacks.onPingChange(this.smoothedPing);
   }
@@ -243,8 +246,8 @@ export class GameClient {
           if (typeof data?.online === 'number') {
             this.callbacks.onOnlineCount(Math.max(1, data.online));
           }
-          // Server is awake — nudge Socket.IO if it is waiting on backoff
-          if (this.socket && !this.socket.connected && !this.socket.active) {
+          // Server is awake — nudge Socket.IO immediately!
+          if (this.socket && !this.socket.connected) {
             this.socket.connect();
           }
         }
@@ -253,7 +256,7 @@ export class GameClient {
       }
     };
     void wakeOnce();
-    this.wakeTimer = setInterval(() => void wakeOnce(), 5000);
+    this.wakeTimer = setInterval(() => void wakeOnce(), 4500);
   }
 
   private initSocketWithFallback(serverUrl?: string, isDedicated = false): void {
@@ -268,17 +271,29 @@ export class GameClient {
       this.startWakePings(serverUrl);
     }
 
+    // Use pure WebSocket transport immediately on dedicated servers to eliminate HTTP long-polling overhead!
+    // Automatically add polling fallback ONLY if WebSocket handshake fails repeatedly (strict corporate firewall).
     const opts = {
-      transports: ['websocket', 'polling'] as ('websocket' | 'polling')[],
+      transports: (isDedicated ? ['websocket'] : ['websocket', 'polling']) as ('websocket' | 'polling')[],
       upgrade: true,
       reconnection: true,
       reconnectionAttempts: isDedicated ? Infinity : 4,
-      reconnectionDelay: 1200,
-      reconnectionDelayMax: 3500,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 3000,
       timeout: isDedicated ? 20000 : 4000,
     };
     const socket = serverUrl ? io(serverUrl, opts) : io(opts);
     this.socket = socket;
+
+    let wsConnectErrors = 0;
+    socket.on('connect_error', () => {
+      if (!isDedicated || socket.connected) return;
+      wsConnectErrors++;
+      // After 4 failed pure-WS attempts, allow polling upgrade fallback just in case a firewall blocks raw WS
+      if (wsConnectErrors === 4 && socket.io?.opts) {
+        socket.io.opts.transports = ['websocket', 'polling'];
+      }
+    });
 
     const fallbackTimer = isDedicated
       ? null
@@ -292,6 +307,7 @@ export class GameClient {
 
     socket.on('connect', () => {
       if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      wsConnectErrors = 0;
       this.stopWakePings();
       this.useSocketMode = true;
       this.smoothedPing = null;
@@ -320,9 +336,15 @@ export class GameClient {
     socket.on('disconnect', () => {
       if (this.useSocketMode) {
         this.smoothedPing = null;
-        this.callbacks.onServerStatus?.(this.dedicatedSocketUrl ? 'connecting' : 'connecting');
+        this.callbacks.onServerStatus?.('connecting');
         this.callbacks.onConnectedChange(false, null);
         this.callbacks.onPingChange(null);
+      }
+    });
+
+    socket.on('q', (ts: number) => {
+      if (this.useSocketMode && typeof ts === 'number') {
+        this.reportPingSample(performance.now() - ts);
       }
     });
 
@@ -387,13 +409,11 @@ export class GameClient {
     if (this.pingTimer) clearInterval(this.pingTimer);
     const measure = () => {
       if (this.disposed || !this.useSocketMode || !this.socket?.connected) return;
-      const t0 = performance.now();
-      this.socket.emit('ping_check', () => {
-        this.reportPingSample(performance.now() - t0);
-      });
+      // Ultra-light raw WebSocket echo ('p' -> 'q'), zero ack serialization overhead!
+      this.socket.volatile.emit('p', performance.now());
     };
     measure();
-    this.pingTimer = setInterval(measure, 1500);
+    this.pingTimer = setInterval(measure, 1800);
   }
 
   // ==================== CLOUDFLARE WORKER + DURABLE OBJECTS MODE ====================

@@ -443,3 +443,224 @@ export function needsFullKeyframe(
   }
   return false;
 }
+
+/**
+ * Lightweight flat primitive snapshot of world state for ultra-fast diffing
+ * (eliminates expensive structuredClone() calls 20x/sec on Render 0.1 vCPU!).
+ */
+export interface WorldSnapshot {
+  phase: RoomStatePayload['phase'];
+  mapSeed: number;
+  playerSig: string;
+  doorOpen: boolean[];
+  spotOcc: (string | null)[];
+  spotOpen: boolean[];
+  palletState: string[];
+  chairOcc: (string | null)[];
+  chestOpen: boolean[];
+  chestProg: number[];
+  trapTrig: boolean[];
+  hatchRev: boolean;
+  hatchOpen: boolean;
+}
+
+function buildPlayerSig(state: RoomStatePayload): string {
+  let sig = '';
+  for (let i = 0; i < state.players.length; i++) {
+    const p = state.players[i];
+    sig += `${p.id}:${p.role}:${p.name}:${p.isHost ? 1 : 0}|`;
+  }
+  return sig;
+}
+
+export function captureWorldSnapshot(state: RoomStatePayload): WorldSnapshot {
+  return {
+    phase: state.phase,
+    mapSeed: state.mapSeed,
+    playerSig: buildPlayerSig(state),
+    doorOpen: state.doors.map((d) => d.isOpen),
+    spotOcc: state.hidingSpots.map((h) => h.occupantId),
+    spotOpen: state.hidingSpots.map((h) => Boolean(h.isOpen)),
+    palletState: state.pallets.map((p) => p.state),
+    chairOcc: state.chairs.map((c) => c.occupantId),
+    chestOpen: state.chests.map((c) => c.opened),
+    chestProg: state.chests.map((c) => c.openProgress),
+    trapTrig: state.traps.map((t) => t.triggered),
+    hatchRev: state.hatch.revealed,
+    hatchOpen: state.hatch.isOpen,
+  };
+}
+
+export function needsFullKeyframeFast(
+  prev: WorldSnapshot | null,
+  next: RoomStatePayload
+): boolean {
+  if (!prev) return true;
+  if (prev.phase !== next.phase) return true;
+  if (next.phase !== 'playing') return true;
+  if (prev.mapSeed !== next.mapSeed) return true;
+  if (prev.playerSig !== buildPlayerSig(next)) return true;
+  return false;
+}
+
+export function packCompactTickFast(
+  state: RoomStatePayload,
+  seq: number,
+  prev: WorldSnapshot | null
+): { tick: CompactTickPayload; worldChanged: WorldObjectsDelta | null; nextSnap: WorldSnapshot } {
+  const players: CompactPlayerTuple[] = state.players.map((p) => {
+    const flags =
+      (p.isRunning ? 1 : 0) |
+      (p.isCrouching ? 2 : 0) |
+      (p.flashlightOn ? 4 : 0) |
+      (p.isHiding ? 8 : 0) |
+      (p.disconnected ? 16 : 0);
+    return [
+      p.id,
+      r2(p.x),
+      r2(p.y),
+      r2(p.z),
+      r2(p.yaw),
+      r2(p.pitch),
+      p.hearts,
+      r1(p.downedTimer),
+      p.chairId,
+      r1(p.chairTimer),
+      p.chairCount,
+      r1(p.skillCooldown),
+      r1(p.hitBoostTimer),
+      r1(p.dazedTimer),
+      r1(p.speedBoostTimer),
+      r1(p.decodeBoostTimer),
+      p.actionLabel,
+      r1(p.actionProgress),
+      flags,
+      p.hidingSpotId,
+      STATUS_TO_CODE[p.status] ?? 0,
+      Math.round(p.score),
+    ];
+  });
+
+  const c = state.creature;
+  const creature: CompactCreatureTuple = [
+    r2(c.x),
+    r2(c.z),
+    r2(c.yaw),
+    c.behavior,
+    c.mimicMode,
+    c.targetPlayerId,
+    r2(c.speed),
+    r2(c.alertLevel),
+    r1(c.stunTimer),
+    r1(c.attackCooldown),
+    r1(c.revealTimer),
+  ];
+
+  const sh: [number, number][] = state.shrines.map((s) => [r1(s.progress), s.completed ? 1 : 0]);
+  const eg: [number, number][] = state.exitGates.map((g) => [r1(g.unlockProgress), g.isOpen ? 1 : 0]);
+  const htc: [number, number] = [state.hatch.revealed ? 1 : 0, state.hatch.isOpen ? 1 : 0];
+
+  const w: WorldObjectsDelta = {};
+  let hasWorldDelta = false;
+
+  if (prev) {
+    const dr: [number, number][] = [];
+    for (let i = 0; i < state.doors.length; i++) {
+      if (prev.doorOpen[i] !== state.doors[i].isOpen) {
+        dr.push([i, state.doors[i].isOpen ? 1 : 0]);
+      }
+    }
+    if (dr.length > 0) {
+      w.dr = dr;
+      hasWorldDelta = true;
+    }
+
+    const hs: [number, string | null, number][] = [];
+    for (let i = 0; i < state.hidingSpots.length; i++) {
+      const b = state.hidingSpots[i];
+      if (prev.spotOcc[i] !== b.occupantId || prev.spotOpen[i] !== Boolean(b.isOpen)) {
+        hs.push([i, b.occupantId, b.isOpen ? 1 : 0]);
+      }
+    }
+    if (hs.length > 0) {
+      w.hs = hs;
+      hasWorldDelta = true;
+    }
+
+    const pl: [number, string][] = [];
+    for (let i = 0; i < state.pallets.length; i++) {
+      if (prev.palletState[i] !== state.pallets[i].state) {
+        pl.push([i, state.pallets[i].state]);
+      }
+    }
+    if (pl.length > 0) {
+      w.pl = pl;
+      hasWorldDelta = true;
+    }
+
+    const ch: [number, string | null][] = [];
+    for (let i = 0; i < state.chairs.length; i++) {
+      if (prev.chairOcc[i] !== state.chairs[i].occupantId) {
+        ch.push([i, state.chairs[i].occupantId]);
+      }
+    }
+    if (ch.length > 0) {
+      w.ch = ch;
+      hasWorldDelta = true;
+    }
+
+    const cs: [number, number, number][] = [];
+    for (let i = 0; i < state.chests.length; i++) {
+      const b = state.chests[i];
+      if (prev.chestOpen[i] !== b.opened || Math.abs((prev.chestProg[i] ?? 0) - b.openProgress) >= 0.1) {
+        cs.push([i, b.opened ? 1 : 0, r1(b.openProgress)]);
+      }
+    }
+    if (cs.length > 0) {
+      w.cs = cs;
+      hasWorldDelta = true;
+    }
+
+    const tp: [number, number][] = [];
+    for (let i = 0; i < state.traps.length; i++) {
+      if (prev.trapTrig[i] !== state.traps[i].triggered) {
+        tp.push([i, state.traps[i].triggered ? 1 : 0]);
+      }
+    }
+    if (tp.length > 0) {
+      w.tp = tp;
+      hasWorldDelta = true;
+    }
+
+    if (prev.hatchRev !== state.hatch.revealed || prev.hatchOpen !== state.hatch.isOpen) {
+      w.htc = htc;
+      hasWorldDelta = true;
+    }
+  }
+
+  const tick: CompactTickPayload = {
+    seq,
+    tr: r1(state.timeRemaining),
+    po: state.powerOutage ? 1 : 0,
+    shc: state.shrinesCompleted,
+    gp: state.gatesPowered ? 1 : 0,
+    p: players,
+    c: creature,
+    sh,
+    eg,
+    htc,
+  };
+  if (state.startCountdown && state.startCountdown > 0) {
+    tick.sc = r1(state.startCountdown);
+  }
+  if (hasWorldDelta) {
+    tick.w = w;
+  }
+
+  return {
+    tick,
+    worldChanged: hasWorldDelta ? w : null,
+    nextSnap: captureWorldSnapshot(state),
+  };
+}
+
