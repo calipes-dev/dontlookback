@@ -596,6 +596,18 @@ export const App: React.FC = () => {
           case 'help_ping':
             soundEngine.playHelpPing();
             break;
+          case 'owl_squeak':
+            soundEngine.playOwlSqueak(false, evt.x, evt.z);
+            break;
+          case 'owl_screech':
+            soundEngine.playOwlSqueak(true, evt.x, evt.z);
+            break;
+          case 'bat_squeak':
+            soundEngine.playBatSqueak(false, evt.x, evt.z);
+            break;
+          case 'bat_screech':
+            soundEngine.playBatSqueak(true, evt.x, evt.z);
+            break;
           default:
             break;
         }

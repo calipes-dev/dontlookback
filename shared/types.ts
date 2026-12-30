@@ -214,6 +214,21 @@ export interface CreatureState {
   revealTimer: number; // > 0 shows RED through-wall silhouette when any survivor spots the Entity!
 }
 
+export type ScoutFamiliarKind = 'owl' | 'bat';
+export type ScoutBehavior = 'perched' | 'flying' | 'hopping' | 'spotting' | 'returning';
+
+export interface ScoutFamiliarState {
+  active: boolean;
+  kind: ScoutFamiliarKind; // 'owl' for outdoor (amusement_park), 'bat' for indoor (hospital/school/underground)
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  behavior: ScoutBehavior;
+  spottedPlayerId: string | null;
+  spotTimer: number;
+}
+
 export type RoomPhase = 'lobby' | 'loading' | 'playing' | 'ended';
 export type MatchOutcome = 'survivor_victory' | 'entity_victory' | 'draw' | null;
 export type SkillVfxKind = 'heal' | 'speed' | 'decode' | 'stun' | 'bonk';
@@ -250,6 +265,8 @@ export interface GameEventPayload {
     | 'skill_check_miss'
     | 'entity_blinded'
     | 'help_ping'
+    | 'scout_summoned'
+    | 'scout_spotted'
     | 'time_up';
   x?: number;
   z?: number;
@@ -280,6 +297,7 @@ export interface RoomStatePayload {
   gatesPowered: boolean;
   players: PlayerState[];
   creature: CreatureState;
+  scout: ScoutFamiliarState;
   doors: DoorData[];
   hidingSpots: HidingSpotData[];
   shrines: ShrineData[];

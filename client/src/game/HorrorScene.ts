@@ -56,6 +56,7 @@ import {
   getRoleHexColor,
   tryAttachGLBModel,
 } from './CharacterModels';
+import { animateScoutRig, buildScoutBatRig, buildScoutOwlRig } from './ScoutModels';
 import { soundEngine } from '../audio/SoundEngine';
 
 export interface PlayerVitals {
@@ -182,6 +183,9 @@ export class HorrorScene {
   private chairMouseLastX = 0;
   private chairMouseLastY = 0;
   private creatureMesh: THREE.Group | null = null;
+  private scoutMesh: THREE.Group | null = null;
+  private scoutShadowMesh: THREE.Mesh | null = null;
+  private scoutPrevYaw = 0;
   private creatureNet = { x: 0, z: 0, velX: 0, velZ: 0, lastSyncMs: 0, initialized: false };
   private netPingMs = 40;
   private lastSentInputKey = '';
@@ -1814,6 +1818,20 @@ export class HorrorScene {
     this.entitySilhouette = buildSilhouetteOverlay(0xff1e2d, 1.0, true);
     this.creatureMesh.add(this.entitySilhouette);
     this.worldGroup.add(this.creatureMesh);
+
+    // Entity Familiar Scout: Realistic 3D Brown Owl (outdoor Amusement Park) or Creepy Red-Eyed Bat (indoor)!
+    this.scoutMesh = theme === 'amusement_park' ? buildScoutOwlRig() : buildScoutBatRig();
+    this.scoutMesh.visible = false;
+    this.scoutMesh.position.set(this.map.creatureSpawn.x, theme === 'amusement_park' ? 3.5 : 2.35, this.map.creatureSpawn.z);
+    this.worldGroup.add(this.scoutMesh);
+    const scoutShadow = this.scoutMesh.userData.groundShadow as THREE.Mesh | undefined;
+    if (scoutShadow) {
+      scoutShadow.visible = false;
+      this.scoutShadowMesh = scoutShadow;
+      this.worldGroup.add(scoutShadow);
+    } else {
+      this.scoutShadowMesh = null;
+    }
 
     // Local Player Role-Distinct 3rd-Person Character Rig (rebuilt to exact role on first syncState)
     this.localPlayerRole = 'decoder';
@@ -4194,6 +4212,67 @@ export class HorrorScene {
           if (shinL) shinL.rotation.x = jd(shinL.rotation.x, ikIdle.kneePitch, 10);
           legR.rotation.x = jd(legR.rotation.x, ikIdle.hipPitch, 10);
           if (shinR) shinR.rotation.x = jd(shinR.rotation.x, ikIdle.kneePitch, 10);
+        }
+      }
+    }
+
+    // ---- ENTITY SCOUT FAMILIAR (3D Brown Owl outdoors / Red-Eyed Bat indoors): Flight, Hopping & Altitude Shadow ----
+    const sc = this.roomState.scout;
+    if (this.scoutMesh && sc) {
+      if (!sc.active) {
+        this.scoutMesh.visible = false;
+        if (this.scoutShadowMesh) this.scoutShadowMesh.visible = false;
+      } else {
+        const justActivated = !this.scoutMesh.visible;
+        this.scoutMesh.visible = true;
+        if (justActivated) {
+          this.scoutMesh.position.set(sc.x, sc.y, sc.z);
+          this.scoutMesh.rotation.y = sc.yaw;
+          this.scoutPrevYaw = sc.yaw;
+        }
+        const prevSx = this.scoutMesh.position.x;
+        const prevSz = this.scoutMesh.position.z;
+        const sLerp = Math.min(1, 1 - Math.exp(-12 * dt));
+        this.scoutMesh.position.x += (sc.x - this.scoutMesh.position.x) * sLerp;
+        this.scoutMesh.position.y += (sc.y - this.scoutMesh.position.y) * sLerp;
+        this.scoutMesh.position.z += (sc.z - this.scoutMesh.position.z) * sLerp;
+
+        let sYawDiff = sc.yaw - this.scoutMesh.rotation.y;
+        while (sYawDiff > Math.PI) sYawDiff -= Math.PI * 2;
+        while (sYawDiff < -Math.PI) sYawDiff += Math.PI * 2;
+        this.scoutMesh.rotation.y += sYawDiff * Math.min(1, 1 - Math.exp(-10 * dt));
+
+        let yawRate = this.scoutMesh.rotation.y - this.scoutPrevYaw;
+        while (yawRate > Math.PI) yawRate -= Math.PI * 2;
+        while (yawRate < -Math.PI) yawRate += Math.PI * 2;
+        this.scoutPrevYaw = this.scoutMesh.rotation.y;
+        const turnBank = dt > 0.001 ? Math.max(-1, Math.min(1, (yawRate / dt) * 0.35)) : 0;
+        const scoutSpeed =
+          dt > 0.001
+            ? Math.hypot(this.scoutMesh.position.x - prevSx, this.scoutMesh.position.z - prevSz) / dt
+            : 0;
+
+        animateScoutRig(
+          this.scoutMesh,
+          {
+            behavior: sc.behavior,
+            altitude: this.scoutMesh.position.y,
+            speed: scoutSpeed,
+            turnBank,
+            time: tSec,
+          },
+          dt
+        );
+
+        // Grounded shadow shading directly under the Owl/Bat: crisp when hopping, wider & softer when flying high!
+        if (this.scoutShadowMesh) {
+          this.scoutShadowMesh.visible = true;
+          this.scoutShadowMesh.position.set(this.scoutMesh.position.x, 0.028, this.scoutMesh.position.z);
+          const alt = Math.max(0, this.scoutMesh.position.y);
+          const sScale = 0.65 + Math.min(1.6, alt * 0.32);
+          this.scoutShadowMesh.scale.set(sScale, sScale, 1);
+          const shMat = this.scoutShadowMesh.material as THREE.MeshBasicMaterial;
+          shMat.opacity = Math.max(0.18, 0.72 - alt * 0.12);
         }
       }
     }

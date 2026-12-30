@@ -1422,6 +1422,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </>
       )}
 
+      {/* Entity Familiar Spotted Alert (Owl outdoors / Bat indoors — Entity shares its vision!) */}
+      {local &&
+        local.status === 'alive' &&
+        room.scout?.active &&
+        room.scout.spottedPlayerId === local.id &&
+        room.scout.spotTimer > 0 && (
+          <div className="fixed top-32 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2 px-4 py-2 rounded-xl bg-red-950/90 border border-red-500/80 text-red-100 shadow-[0_0_26px_rgba(239,68,68,0.6)] animate-pulse">
+            <Eye className="w-4 h-4 text-red-400 shrink-0" />
+            <span className="text-xs sm:text-sm font-black uppercase tracking-wider whitespace-nowrap">
+              {room.scout.kind === 'owl'
+                ? "ENTITY'S OWL SPOTTED YOU! IT SEES YOU!"
+                : "ENTITY'S BAT SPOTTED YOU! IT SEES YOU!"}
+            </span>
+          </div>
+        )}
+
       {/* 5-SECOND MATCH START COUNTDOWN: Clean pure white numbers 5 -> 1 ONLY (no card, no tips!) */}
       {countdownNum > 0 && !timeUpJumpscare && (
         <div className="fixed inset-0 z-30 pointer-events-none flex items-center justify-center">

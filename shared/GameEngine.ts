@@ -25,6 +25,8 @@ import {
   PlayerState,
   RoomPhase,
   RoomStatePayload,
+  ScoutFamiliarKind,
+  ScoutFamiliarState,
   ShrineData,
   SkillCheckOutcome,
   SurvivorRole,
@@ -129,6 +131,19 @@ export class GameEngine {
   private helpPingCooldowns = new Map<string, number>();
   private lastCalibTarget = new Map<string, { kind: 'shrine' | 'gate'; targetId: string; at: number }>();
 
+  // Entity Familiar Skill: Outdoor Owl / Indoor Bat scout ("Entity's Eyes")
+  private scout: ScoutFamiliarState;
+  private scoutSkillCooldown = 8.5;
+  private scoutActiveTimer = 0;
+  private scoutTargetPos: { x: number; z: number } | null = null;
+  private scoutPath: GridPoint[] = [];
+  private scoutRepathTimer = 0;
+  private scoutHopTimer = 0;
+  private scoutHopCooldown = 9.0;
+  private scoutSqueakTimer = 4.5;
+  private scoutLastAlertAt = 0;
+  private scoutHopPhase = 0;
+
   constructor(code: string, callbacks: GameEngineCallbacks, isMatchmaking = false) {
     this.code = code;
     this.isMatchmaking = isMatchmaking;
@@ -136,6 +151,7 @@ export class GameEngine {
     this.map = generateMap(this.mapSeed, this.theme);
     this.syncMapData();
     this.creature = this.createInitialCreature();
+    this.scout = this.createInitialScout();
   }
 
   public dispose(): void {
@@ -216,6 +232,26 @@ export class GameEngine {
       stunTimer: 0,
       attackCooldown: 0,
       revealTimer: 0,
+    };
+  }
+
+  private getScoutKindForTheme(theme: LocationTheme): ScoutFamiliarKind {
+    // Outdoor locations use the realistic Brown Owl; indoor buildings use the Creepy Bat!
+    return theme === 'amusement_park' ? 'owl' : 'bat';
+  }
+
+  private createInitialScout(): ScoutFamiliarState {
+    const kind = this.getScoutKindForTheme(this.theme);
+    return {
+      active: false,
+      kind,
+      x: this.map.creatureSpawn.x,
+      y: kind === 'owl' ? 3.4 : 2.35,
+      z: this.map.creatureSpawn.z,
+      yaw: 0,
+      behavior: 'perched',
+      spottedPlayerId: null,
+      spotTimer: 0,
     };
   }
 
@@ -587,6 +623,17 @@ export class GameEngine {
     }
 
     this.creature = this.createInitialCreature();
+    this.scout = this.createInitialScout();
+    this.scoutSkillCooldown = 8.0;
+    this.scoutActiveTimer = 0;
+    this.scoutTargetPos = null;
+    this.scoutPath = [];
+    this.scoutRepathTimer = 0;
+    this.scoutHopTimer = 0;
+    this.scoutHopCooldown = 8.5;
+    this.scoutSqueakTimer = 4.5;
+    this.scoutLastAlertAt = 0;
+    this.scoutHopPhase = 0;
     this.mimicCooldown = 18;
     this.mimicLureTimer = 4.0;
 
@@ -1325,6 +1372,11 @@ export class GameEngine {
     this.creature.targetPlayerId = null;
     this.witnessedHidingSpotId = null;
     this.breakingPalletId = null;
+    if (this.scout.active) {
+      this.scout.behavior = 'returning';
+      this.scout.spottedPlayerId = null;
+      this.scout.spotTimer = 0;
+    }
     this.emitEvent({
       id: `evt_${Date.now()}`,
       type: 'pallet_stun',
@@ -1992,9 +2044,310 @@ export class GameEngine {
       }
     }
 
-    // Always run autonomous AI Entity
+    // Always run autonomous AI Entity + its Scout Familiar Skill (Owl outdoors / Bat indoors!)
+    this.updateScoutAI(dt, now);
     this.updateCreatureAI(dt, now);
     this.broadcastState();
+  }
+
+  /**
+   * Entity Familiar Skill: "Eye of the Familiar"
+   * - Outdoor locations (Amusement Park): Realistic Brown Owl with creepy glowing red eyes
+   * - Indoor locations (Hospital, School, Underground): Creepy Vampire Bat with glowing red eyes
+   * - Scouts Shrines/corridors by flying & periodically landing to hop/scan on the floor
+   * - Shared Vision: Whenever the Owl/Bat sees a survivor, the Entity ALSO immediately sees them!
+   */
+  private updateScoutAI(dt: number, now: number): void {
+    const kind = this.getScoutKindForTheme(this.theme);
+    this.scout.kind = kind;
+    const cruiseY = kind === 'owl' ? 3.5 : 2.35;
+    const spotY = kind === 'owl' ? 3.1 : 2.15;
+
+    // 1. Summon cooldown when inactive
+    if (!this.scout.active) {
+      if (this.creature.stunTimer > 0 || this.creature.behavior === 'retreat') return;
+      this.scoutSkillCooldown -= dt;
+      if (this.scoutSkillCooldown <= 0) {
+        this.scout.active = true;
+        this.scout.x = this.creature.x;
+        this.scout.y = 2.2;
+        this.scout.z = this.creature.z;
+        this.scout.yaw = this.creature.yaw;
+        this.scout.behavior = 'flying';
+        this.scout.spottedPlayerId = null;
+        this.scout.spotTimer = 0;
+        this.scoutActiveTimer = 36 + Math.random() * 10;
+        this.scoutHopCooldown = 7 + Math.random() * 5;
+        this.scoutHopTimer = 0;
+        this.scoutSqueakTimer = 2.5;
+        this.scoutTargetPos = this.pickScoutWaypoint();
+        this.scoutPath = [];
+        this.scoutRepathTimer = 0;
+        this.emitEvent({
+          id: `evt_scout_${now}`,
+          type: 'scout_summoned',
+          x: this.creature.x,
+          z: this.creature.z,
+          message:
+            kind === 'owl'
+              ? "🦉 The Entity unleashed its Red-Eyed Owl to scout!"
+              : "🦇 The Entity unleashed its Red-Eyed Bat to scout!",
+          sound: kind === 'owl' ? 'owl_squeak' : 'bat_squeak',
+          timestamp: now,
+        });
+      }
+      return;
+    }
+
+    // 2. Returning to Entity when sortie expires or disrupted
+    this.scoutActiveTimer -= dt;
+    if (this.scoutActiveTimer <= 0 && this.scout.behavior !== 'spotting') {
+      this.scout.behavior = 'returning';
+      this.scout.spottedPlayerId = null;
+      this.scout.spotTimer = 0;
+    }
+
+    if (this.scout.behavior === 'returning') {
+      const dx = this.creature.x - this.scout.x;
+      const dz = this.creature.z - this.scout.z;
+      const d = Math.hypot(dx, dz);
+      this.scout.y += (cruiseY - this.scout.y) * Math.min(1, dt * 4);
+      if (d < 1.8) {
+        this.scout.active = false;
+        this.scout.behavior = 'perched';
+        this.scout.spottedPlayerId = null;
+        this.scout.spotTimer = 0;
+        this.scoutSkillCooldown = 13 + Math.random() * 6;
+        return;
+      }
+      this.moveScoutToward(this.creature.x, this.creature.z, 6.8, dt, false);
+      return;
+    }
+
+    // 3. Vision Scan: look for any non-hiding alive/downed survivor in range + LOS!
+    const sightRange = kind === 'owl' ? 18.5 : 15.0;
+    let seenSurvivor: PlayerState | null = null;
+    let seenDist = Infinity;
+    for (const p of this.players.values()) {
+      if (p.status !== 'alive' && p.status !== 'downed') continue;
+      if (p.isHiding) continue;
+      const d = Math.hypot(p.x - this.scout.x, p.z - this.scout.z);
+      const effectiveRange = p.flashlightOn ? sightRange + 2.5 : sightRange;
+      const canSee =
+        d < effectiveRange &&
+        hasLineOfSight(this.map, this.scout.x, this.scout.z, p.x, p.z, this.doors);
+      if ((canSee || d < 5.2) && d < seenDist) {
+        seenDist = d;
+        seenSurvivor = p;
+      }
+    }
+
+    if (seenSurvivor) {
+      const prevSpotted = this.scout.spottedPlayerId;
+      this.scout.spottedPlayerId = seenSurvivor.id;
+      this.scout.spotTimer = 4.5;
+      this.scout.behavior = 'spotting';
+      this.scoutHopTimer = 0;
+
+      // Alert survivors + emit eerie owl/bat screech-squeak!
+      if (prevSpotted !== seenSurvivor.id || now - this.scoutLastAlertAt > 5500) {
+        this.scoutLastAlertAt = now;
+        this.emitEvent({
+          id: `evt_spot_${now}`,
+          type: 'scout_spotted',
+          x: this.scout.x,
+          z: this.scout.z,
+          playerId: seenSurvivor.id,
+          message:
+            kind === 'owl'
+              ? `🦉 THE ENTITY'S OWL SPOTTED ${seenSurvivor.name.toUpperCase()}!`
+              : `🦇 THE ENTITY'S BAT SPOTTED ${seenSurvivor.name.toUpperCase()}!`,
+          sound: kind === 'owl' ? 'owl_screech' : 'bat_screech',
+          timestamp: now,
+        });
+      }
+
+      // Circle ominously above the spotted survivor keeping glowing red eyes locked on them!
+      const orbitAng = now * 0.0022;
+      const orbitR = kind === 'owl' ? 2.6 : 2.1;
+      const ox = seenSurvivor.x + Math.cos(orbitAng) * orbitR;
+      const oz = seenSurvivor.z + Math.sin(orbitAng) * orbitR;
+      this.scout.y += (spotY - this.scout.y) * Math.min(1, dt * 4.5);
+      this.moveScoutToward(ox, oz, 5.8, dt, false);
+      // Face the spotted survivor directly!
+      this.scout.yaw = Math.atan2(seenSurvivor.x - this.scout.x, seenSurvivor.z - this.scout.z);
+      return;
+    }
+
+    // Countdown spot lock if survivor broke LOS or hid
+    if (this.scout.spotTimer > 0) {
+      this.scout.spotTimer = Math.max(0, this.scout.spotTimer - dt);
+      if (this.scout.spotTimer <= 0) {
+        this.scout.spottedPlayerId = null;
+        this.scout.behavior = 'flying';
+      }
+    } else {
+      this.scout.spottedPlayerId = null;
+    }
+
+    // Periodic creepy ambient squeak while scouting
+    this.scoutSqueakTimer -= dt;
+    if (this.scoutSqueakTimer <= 0) {
+      this.scoutSqueakTimer = 5.5 + Math.random() * 5.0;
+      this.emitEvent({
+        id: `evt_sq_${now}`,
+        type: 'scary_sound',
+        x: this.scout.x,
+        z: this.scout.z,
+        sound: kind === 'owl' ? 'owl_squeak' : 'bat_squeak',
+        timestamp: now,
+      });
+    }
+
+    // 4. Realistic Ground Hopping phase (especially iconic for the Brown Owl landing near shrines/paths!)
+    if (this.scout.behavior === 'hopping') {
+      this.scoutHopTimer -= dt;
+      // Smoothly descend to ground level (y = 0.03)
+      this.scout.y += (0.03 - this.scout.y) * Math.min(1, dt * 6.5);
+      if (this.scoutHopTimer <= 0) {
+        this.scout.behavior = 'flying';
+        this.scoutHopCooldown = (kind === 'owl' ? 8.5 : 13.5) + Math.random() * 5.0;
+        this.scoutTargetPos = this.pickScoutWaypoint();
+        this.scoutPath = [];
+        return;
+      }
+
+      // Discrete rhythmic hop bursts: hop forward for 0.45s, pause & swivel-scan for 0.55s!
+      this.scoutHopPhase = (this.scoutHopPhase + dt) % 1.05;
+      if (this.scout.y < 0.28 && this.scoutTargetPos) {
+        if (this.scoutHopPhase < 0.45) {
+          this.moveScoutToward(this.scoutTargetPos.x, this.scoutTargetPos.z, 1.85, dt, true);
+        } else {
+          // Slight scanning look-around between hops
+          this.scout.yaw += Math.sin(now * 0.004) * dt * 1.4;
+        }
+      }
+      return;
+    }
+
+    // 5. Flying Scout Patrol across Shrines, Exit Gates, and corridors!
+    this.scout.behavior = 'flying';
+    this.scout.y += (cruiseY - this.scout.y) * Math.min(1, dt * 3.5);
+
+    this.scoutHopCooldown -= dt;
+    if (
+      this.scoutHopCooldown <= 0 &&
+      isWalkable(this.map, this.scout.x, this.scout.z, 0.35, this.doors)
+    ) {
+      // Swoop down to hop & scan on the floor!
+      this.scout.behavior = 'hopping';
+      this.scoutHopTimer = (kind === 'owl' ? 4.4 : 2.8) + Math.random() * 1.8;
+      this.scoutHopPhase = 0;
+      this.scoutTargetPos = this.pickNearbyHopPoint(this.scout.x, this.scout.z);
+      this.scoutPath = [];
+      return;
+    }
+
+    const arrived =
+      !this.scoutTargetPos ||
+      Math.hypot(this.scoutTargetPos.x - this.scout.x, this.scoutTargetPos.z - this.scout.z) < 2.2;
+    if (arrived) {
+      this.scoutTargetPos = this.pickScoutWaypoint();
+      this.scoutPath = [];
+      this.scoutRepathTimer = 0;
+    }
+    if (this.scoutTargetPos) {
+      this.moveScoutToward(this.scoutTargetPos.x, this.scoutTargetPos.z, kind === 'owl' ? 5.8 : 5.4, dt, true);
+    }
+  }
+
+  private moveScoutToward(
+    goalX: number,
+    goalZ: number,
+    speed: number,
+    dt: number,
+    useGridPath: boolean
+  ): void {
+    let targetX = goalX;
+    let targetZ = goalZ;
+    if (useGridPath) {
+      this.scoutRepathTimer -= dt;
+      if (this.scoutRepathTimer <= 0 || this.scoutPath.length === 0) {
+        this.scoutPath = findGridPath(
+          this.map,
+          this.scout.x,
+          this.scout.z,
+          goalX,
+          goalZ,
+          this.pallets,
+          true,
+          700
+        );
+        this.scoutRepathTimer = 0.65;
+      }
+      while (
+        this.scoutPath.length > 0 &&
+        Math.hypot(this.scoutPath[0].x - this.scout.x, this.scoutPath[0].z - this.scout.z) < 0.85
+      ) {
+        this.scoutPath.shift();
+      }
+      if (this.scoutPath.length > 0) {
+        targetX = this.scoutPath[0].x;
+        targetZ = this.scoutPath[0].z;
+      }
+    }
+
+    const dx = targetX - this.scout.x;
+    const dz = targetZ - this.scout.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.05) return;
+
+    const nx = dx / dist;
+    const nz = dz / dist;
+    const step = Math.min(dist, speed * dt);
+    const tryX = this.scout.x + nx * step;
+    const tryZ = this.scout.z + nz * step;
+
+    // Outdoors (Owl flying high) can glide freely; indoors or hopping respects walls!
+    const highOutdoorFlight = this.scout.kind === 'owl' && this.scout.y > 2.2;
+    if (highOutdoorFlight || isWalkable(this.map, tryX, this.scout.z, 0.25, this.doors)) {
+      this.scout.x = tryX;
+    }
+    if (highOutdoorFlight || isWalkable(this.map, this.scout.x, tryZ, 0.25, this.doors)) {
+      this.scout.z = tryZ;
+    }
+
+    const desiredYaw = Math.atan2(nx, nz);
+    let diff = desiredYaw - this.scout.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    this.scout.yaw += diff * Math.min(1, dt * 8);
+  }
+
+  private pickScoutWaypoint(): { x: number; z: number } {
+    if (this.gatesPowered && this.exitGates.length > 0 && Math.random() < 0.6) {
+      const g = this.exitGates[Math.floor(Math.random() * this.exitGates.length)];
+      return { x: g.x, z: g.z };
+    }
+    const activeShrines = this.shrines.filter((s) => !s.completed);
+    if (activeShrines.length > 0 && Math.random() < 0.72) {
+      const sh = activeShrines[Math.floor(Math.random() * activeShrines.length)];
+      return { x: sh.x, z: sh.z };
+    }
+    return this.pickPatrolPoint();
+  }
+
+  private pickNearbyHopPoint(fromX: number, fromZ: number): { x: number; z: number } {
+    for (let i = 0; i < 12; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const r = 2.5 + Math.random() * 4.0;
+      const rx = fromX + Math.cos(ang) * r;
+      const rz = fromZ + Math.sin(ang) * r;
+      if (isWalkable(this.map, rx, rz, 0.3, this.doors)) {
+        return { x: rx, z: rz };
+      }
+    }
+    return { x: fromX, z: fromZ };
   }
 
   private updateCreatureAI(dt: number, now: number): void {
@@ -2105,11 +2458,17 @@ export class GameEngine {
       const hasLos =
         d < sightRange &&
         hasLineOfSight(this.map, this.creature.x, this.creature.z, p.x, p.z, this.doors);
+      const scoutSees =
+        this.scout.active &&
+        this.scout.spottedPlayerId === p.id &&
+        this.scout.spotTimer > 0;
       if (hasLos && d < 14.5) {
         anySurvivorSeesEntity = true;
       }
-      if (hasLos || d < 4.8) {
+      if (hasLos || scoutSees || d < 4.8) {
         let score = d;
+        // Scout shared-vision link ("Entity's Eyes"): strongly prioritizes the scout-spotted survivor!
+        if (scoutSees) score -= 5.0;
         // Opportunistic switch: electrocuted survivors (blown Shrine!) & half-heart survivors are high-value prey!
         if ((p.shockTimer ?? 0) > 0 && d < 12.5) score -= 4.2;
         if (p.status === 'alive' && p.hearts <= 0.5) score -= 2.6;
@@ -2655,6 +3014,7 @@ export class GameEngine {
       gatesPowered: this.gatesPowered,
       players: Array.from(this.players.values()),
       creature: this.creature,
+      scout: this.scout,
       doors: this.doors,
       hidingSpots: this.hidingSpots,
       shrines: this.shrines,

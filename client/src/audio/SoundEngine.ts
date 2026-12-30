@@ -1293,6 +1293,140 @@ class SoundEngine {
     });
   }
 
+  /** Creepy nocturnal Owl squeak-screech + hollow haunted hoot undertone (ZERO static!) */
+  public playOwlSqueak(isAlert: boolean, x?: number, z?: number): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination(x, z, 2.2);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(1.9);
+
+    // 1. Eerie Barn-Owl raspy high squeak-shriek (faster & sharper when spotting a survivor!)
+    const chirps = isAlert
+      ? [
+          { t: 0.0, f0: 1380, fPeak: 1960, fEnd: 1120, d: 0.42, vol: 0.145 },
+          { t: 0.46, f0: 1520, fPeak: 2120, fEnd: 980, d: 0.56, vol: 0.155 },
+        ]
+      : [
+          { t: 0.0, f0: 1180, fPeak: 1560, fEnd: 940, d: 0.34, vol: 0.095 },
+          { t: 0.42, f0: 980, fPeak: 1220, fEnd: 740, d: 0.44, vol: 0.085 },
+        ];
+
+    const taps = [
+      { delay: 0, scale: 1.0, cut: 2700 },
+      { delay: 0.28, scale: 0.32, cut: 1550 },
+    ];
+
+    for (const tap of taps) {
+      for (const ch of chirps) {
+        const start = now + ch.t + tap.delay;
+        const osc = this.ctx.createOscillator();
+        const vib = this.ctx.createOscillator();
+        const vibG = this.ctx.createGain();
+        const bp = this.ctx.createBiquadFilter();
+        const lp = this.ctx.createBiquadFilter();
+        const g = this.ctx.createGain();
+
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(ch.f0, start);
+        osc.frequency.exponentialRampToValueAtTime(ch.fPeak, start + ch.d * 0.28);
+        osc.frequency.exponentialRampToValueAtTime(ch.fEnd, start + ch.d);
+
+        // Rapid owl warble vibrato (~24Hz) for authentic haunting raspy owl squeak!
+        vib.type = 'sine';
+        vib.frequency.setValueAtTime(isAlert ? 28 : 21, start);
+        vibG.gain.setValueAtTime(isAlert ? 68 : 42, start);
+        vib.connect(vibG);
+        vibG.connect(osc.frequency);
+
+        bp.type = 'peaking';
+        bp.frequency.setValueAtTime(1650, start);
+        bp.Q.value = 1.8;
+        bp.gain.value = 4.0;
+
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(tap.cut, start);
+        lp.Q.value = 0.707;
+
+        this.applyCleanEnvelope(g.gain, start, ch.vol * tap.scale, 0.028, ch.d);
+
+        osc.connect(bp);
+        bp.connect(lp);
+        lp.connect(g);
+        g.connect(dest);
+
+        osc.start(start);
+        vib.start(start);
+        const end = start + ch.d + 0.04;
+        osc.stop(end);
+        vib.stop(end);
+        this.bindCleanup(osc, [vib, vibG, bp, lp, g]);
+      }
+    }
+
+    // 2. Soft hollow nocturnal owl hoot resonance underneath
+    const hoot = this.ctx.createOscillator();
+    const hg = this.ctx.createGain();
+    hoot.type = 'sine';
+    hoot.frequency.setValueAtTime(415, now + 0.12);
+    hoot.frequency.exponentialRampToValueAtTime(348, now + 0.82);
+    this.applyCleanEnvelope(hg.gain, now + 0.12, isAlert ? 0.11 : 0.075, 0.08, 0.72);
+    hoot.connect(hg);
+    hg.connect(dest);
+    hoot.start(now + 0.12);
+    hoot.stop(now + 0.88);
+    this.bindCleanup(hoot, [hg]);
+  }
+
+  /** Creepy indoor Bat echolocation squeak bursts (clean filtered FM chirps — ZERO static!) */
+  public playBatSqueak(isAlert: boolean, x?: number, z?: number): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination(x, z, 1.5);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(1.3);
+
+    const squeaks = isAlert
+      ? [
+          { t: 0.0, f0: 2750, f1: 1520, d: 0.11, vol: 0.135 },
+          { t: 0.13, f0: 3050, f1: 1680, d: 0.12, vol: 0.145 },
+          { t: 0.27, f0: 2880, f1: 1440, d: 0.13, vol: 0.14 },
+          { t: 0.43, f0: 3180, f1: 1580, d: 0.16, vol: 0.15 },
+        ]
+      : [
+          { t: 0.0, f0: 2450, f1: 1480, d: 0.095, vol: 0.088 },
+          { t: 0.14, f0: 2680, f1: 1560, d: 0.105, vol: 0.095 },
+          { t: 0.30, f0: 2320, f1: 1380, d: 0.11, vol: 0.082 },
+        ];
+
+    for (const s of squeaks) {
+      const start = now + s.t;
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(s.f0, start);
+      osc.frequency.exponentialRampToValueAtTime(s.f1, start + s.d);
+
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(3600, start);
+      lp.Q.value = 0.707;
+
+      this.applyCleanEnvelope(g.gain, start, s.vol, 0.012, s.d);
+
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(dest);
+
+      osc.start(start);
+      osc.stop(start + s.d + 0.03);
+      this.bindCleanup(osc, [lp, g]);
+    }
+  }
+
   public playJumpscare(): void {
     this.init();
 

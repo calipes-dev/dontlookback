@@ -3,6 +3,7 @@ import {
   MimicMode,
   PlayerStatus,
   RoomStatePayload,
+  ScoutBehavior,
 } from './types.js';
 
 const r1 = (n: number): number => Math.round(n * 10) / 10;
@@ -64,6 +65,18 @@ export type CompactCreatureTuple = [
   number // 10: revealTimer
 ];
 
+export type CompactScoutTuple = [
+  number, // 0: active (0|1)
+  number, // 1: kind (0=owl, 1=bat)
+  number, // 2: x
+  number, // 3: y
+  number, // 4: z
+  number, // 5: yaw
+  ScoutBehavior, // 6: behavior
+  string | null, // 7: spottedPlayerId
+  number // 8: spotTimer
+];
+
 export interface WorldObjectsDelta {
   dr?: [number, number][]; // [idx, isOpen]
   hs?: [number, string | null, number][]; // [idx, occupantId, isOpen]
@@ -83,6 +96,7 @@ export interface CompactTickPayload {
   gp: number; // gatesPowered
   p: CompactPlayerTuple[];
   c: CompactCreatureTuple;
+  scu?: CompactScoutTuple;
   sh: [number, number][]; // [progress, completed] per shrine index
   eg: [number, number][]; // [unlockProgress, isOpen] per exitGate index
   htc: [number, number]; // [revealed, isOpen]
@@ -234,6 +248,21 @@ export function packCompactTick(
     }
   }
 
+  const sc = state.scout;
+  const scu: CompactScoutTuple | undefined = sc
+    ? [
+        sc.active ? 1 : 0,
+        sc.kind === 'owl' ? 0 : 1,
+        r2(sc.x),
+        r2(sc.y),
+        r2(sc.z),
+        r2(sc.yaw),
+        sc.behavior,
+        sc.spottedPlayerId,
+        r1(sc.spotTimer),
+      ]
+    : undefined;
+
   const tick: CompactTickPayload = {
     seq,
     tr: r1(state.timeRemaining),
@@ -242,6 +271,7 @@ export function packCompactTick(
     gp: state.gatesPowered ? 1 : 0,
     p: players,
     c: creature,
+    scu,
     sh,
     eg,
     htc,
@@ -409,6 +439,19 @@ export function applyCompactTick(
       attackCooldown: c[9],
       revealTimer: c[10],
     },
+    scout: tick.scu
+      ? {
+          active: tick.scu[0] === 1,
+          kind: tick.scu[1] === 0 ? 'owl' : 'bat',
+          x: tick.scu[2],
+          y: tick.scu[3],
+          z: tick.scu[4],
+          yaw: tick.scu[5],
+          behavior: tick.scu[6],
+          spottedPlayerId: tick.scu[7],
+          spotTimer: tick.scu[8],
+        }
+      : base.scout,
     shrines: nextShrines,
     exitGates: nextGates,
     hatch: {
@@ -642,6 +685,21 @@ export function packCompactTickFast(
     }
   }
 
+  const sc = state.scout;
+  const scu: CompactScoutTuple | undefined = sc
+    ? [
+        sc.active ? 1 : 0,
+        sc.kind === 'owl' ? 0 : 1,
+        r2(sc.x),
+        r2(sc.y),
+        r2(sc.z),
+        r2(sc.yaw),
+        sc.behavior,
+        sc.spottedPlayerId,
+        r1(sc.spotTimer),
+      ]
+    : undefined;
+
   const tick: CompactTickPayload = {
     seq,
     tr: r1(state.timeRemaining),
@@ -650,6 +708,7 @@ export function packCompactTickFast(
     gp: state.gatesPowered ? 1 : 0,
     p: players,
     c: creature,
+    scu,
     sh,
     eg,
     htc,

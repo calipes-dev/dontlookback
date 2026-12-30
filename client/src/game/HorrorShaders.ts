@@ -603,4 +603,80 @@ export function enhanceArchitectureMaterial(
   return mat;
 }
 
+/**
+ * AAA Realistic Plumage & Bat-Membrane Shader with:
+ * 1. Directional Shadow Shading (deep belly/under-wing self-shadow AO + directional hemisphere contrast)
+ * 2. Micro-barb brown feather grain (owl) or subtle leathery vein sheen (bat)
+ * 3. Moonlit Fresnel silhouette rim + horror split-tone color grading (rich warm chestnut highlights, cool indigo crevices)
+ */
+export function enhanceScoutPlumageMaterial(
+  mat: THREE.MeshStandardMaterial,
+  kind: 'owl' | 'bat'
+): THREE.MeshStandardMaterial {
+  const isOwl = kind === 'owl';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = horrorShaderUniforms.uTime;
+    shader.uniforms.uChase = horrorShaderUniforms.uChase;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vScoutLocalPos;
+        varying vec3 vScoutWorldNorm;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vScoutLocalPos = position;
+        vScoutWorldNorm = normalize(mat3(modelMatrix) * normal);`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        uniform float uChase;
+        varying vec3 vScoutLocalPos;
+        varying vec3 vScoutWorldNorm;
+        ${AAA_COLOR_SHADE_FN}`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        ${
+          isOwl
+            ? `
+        // Layered realistic brown owl feather barb grain & mottled shadow depth
+        float barb = sin(vScoutLocalPos.y * 145.0 + sin(vScoutLocalPos.x * 55.0) * 1.8) * 0.085;
+        float scallop = smoothstep(-0.2, 0.8, sin(vScoutLocalPos.y * 38.0 + cos(vScoutLocalPos.x * 32.0) * 1.4));
+        float bellyShadow = smoothstep(-0.35, 0.45, vScoutWorldNorm.y);
+        diffuseColor.rgb *= (0.94 + barb) * mix(0.68, 1.08, bellyShadow) * mix(0.84, 1.06, scallop);`
+            : `
+        // Fine nocturnal bat fur & translucent wing-membrane vein contrast
+        float fur = sin(vScoutLocalPos.x * 130.0) * cos(vScoutLocalPos.y * 110.0) * 0.07;
+        float underShadow = smoothstep(-0.4, 0.5, vScoutWorldNorm.y);
+        diffuseColor.rgb *= (0.92 + fur) * mix(0.62, 1.08, underShadow);`
+        }`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `// Shadow Shading: deep sky-to-ground hemisphere shadow + crisp moonlit Fresnel edge rim
+        float hemiShade = mix(0.58, 1.12, clamp(vScoutWorldNorm.y * 0.5 + 0.5, 0.0, 1.0));
+        outgoingLight *= hemiShade;
+        vec3 scView = normalize(vViewPosition);
+        float scRim = pow(1.0 - clamp(abs(dot(normal, scView)), 0.0, 1.0), 2.8);
+        vec3 rimTint = ${isOwl ? 'vec3(0.32, 0.20, 0.12)' : 'vec3(0.28, 0.10, 0.14)'};
+        // Subtle eerie crimson rim boost when chasing / spotting!
+        rimTint = mix(rimTint, vec3(0.62, 0.06, 0.08), uChase * 0.65);
+        outgoingLight += rimTint * scRim * 0.52;
+        outgoingLight = aaaColorShade(outgoingLight, uChase);
+        #include <opaque_fragment>`
+      );
+  };
+  mat.customProgramCacheKey = () => `dlb_scout_${kind}_v1`;
+  return mat;
+}
+
 
