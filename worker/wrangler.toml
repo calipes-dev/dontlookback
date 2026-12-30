@@ -1,0 +1,20 @@
+name = "dontlookback-server"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+
+[durable_objects]
+bindings = [
+  { name = "GAME_ROOMS", class_name = "GameRoomDO" },
+  { name = "LOBBY_DIRECTORY", class_name = "LobbyDirectoryDO" }
+]
+
+# SQLite-backed Durable Objects are 100% eligible for the Cloudflare Workers FREE plan (no credit card required!)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GameRoomDO", "LobbyDirectoryDO"]
+
+[vars]
+# Comma-separated allowed frontend origins, or "*" to allow all origins (e.g. Vercel preview + production URLs)
+CLIENT_ORIGIN = "*"
+# Optional: set to your Vercel production URL (e.g. "https://dontlookback.vercel.app") to also mirror match scores server-side
+LEADERBOARD_API_URL = ""

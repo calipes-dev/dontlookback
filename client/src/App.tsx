@@ -110,6 +110,7 @@ export const App: React.FC = () => {
   const [connected, setConnected] = useState(false);
   const [onlineCount, setOnlineCount] = useState(1);
   const [pingMs, setPingMs] = useState<number | null>(null);
+  const [serverRegion, setServerRegion] = useState<string | null>(null);
   const [lobbyBusy, setLobbyBusy] = useState(false);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
@@ -268,6 +269,10 @@ export const App: React.FC = () => {
       },
       onPingChange: (ms) => {
         setPingMs(ms);
+        sceneRef.current?.setNetworkPing(ms);
+      },
+      onServerRegion: (region) => {
+        setServerRegion(region);
       },
       onRoomState: (nextRoom) => {
         latestRoomRef.current = nextRoom;
@@ -973,6 +978,7 @@ export const App: React.FC = () => {
           onToggleMinimap={() => setMinimapOpen((v) => !v)}
           onCloseMinimap={() => setMinimapOpen(false)}
           pingMs={pingMs}
+          serverRegion={room.code === 'SOLO' ? null : serverRegion}
           activeVerse={activeVerse}
           verseMatchedCount={verseMatchedCount}
           verseMismatch={verseMismatch}

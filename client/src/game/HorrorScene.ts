@@ -178,6 +178,7 @@ export class HorrorScene {
   private chairMouseLastY = 0;
   private creatureMesh: THREE.Group | null = null;
   private creatureNet = { x: 0, z: 0, velX: 0, velZ: 0, lastSyncMs: 0, initialized: false };
+  private netPingMs = 40;
   private lastSentInputKey = '';
   private entitySilhouette: THREE.Group | null = null;
   // Pre-allocated zero-GC pooled Skill VFX (zero runtime Geometry/Material creation -> 60 FPS on mobile!)
@@ -280,11 +281,11 @@ export class HorrorScene {
     );
     this.scene.add(this.camera);
 
-    // Disable costly MSAA & use mediump shaders on mobile GPUs for silky-smooth frame rates!
+    // Prefer crisp highp + MSAA (modern mobile tile-based GPUs handle MSAA cleanly), with safe fallback for older GPUs
     try {
       this.renderer = new THREE.WebGLRenderer({
-        antialias: !this.isMobileGpu,
-        precision: this.isMobileGpu ? 'mediump' : 'highp',
+        antialias: true,
+        precision: 'highp',
         powerPreference: 'high-performance',
       });
     } catch {
@@ -359,32 +360,81 @@ export class HorrorScene {
   public applyQuality(quality: VideoQuality): void {
     this.quality = quality;
     const dpr = window.devicePixelRatio || 1;
-    // Lean pixel ratios prevent HiDPI 150-200% screens & mobile GPUs from pushing 2-4x wasted pixels!
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy?.() || 1;
+
+    let targetRatio = 1.0;
+    let enableShadows = false;
+    let shadowSize = 512;
+    let aniso = 1;
+
     if (this.isMobileGpu) {
-      const mobileCap = quality === 'low' ? 0.65 : quality === 'medium' ? 0.78 : 0.88;
-      this.renderer.setPixelRatio(Math.min(dpr, mobileCap));
-      this.renderer.shadowMap.enabled = false;
-      this.flashlight.castShadow = false;
-      return;
-    }
-    if (quality === 'low') {
-      this.renderer.setPixelRatio(Math.min(dpr, 0.75));
-      this.renderer.shadowMap.enabled = false;
-      this.flashlight.castShadow = false;
-    } else if (quality === 'medium') {
-      this.renderer.setPixelRatio(Math.min(dpr, 0.9));
-      this.renderer.shadowMap.enabled = false;
-      this.flashlight.castShadow = false;
-    } else if (quality === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
-      this.renderer.shadowMap.enabled = false;
-      this.flashlight.castShadow = false;
+      if (quality === 'low') {
+        targetRatio = Math.min(dpr, 0.8);
+        aniso = 1;
+      } else if (quality === 'medium') {
+        targetRatio = Math.min(dpr, 1.05);
+        aniso = Math.min(2, maxAniso);
+      } else if (quality === 'high') {
+        targetRatio = Math.min(dpr, 1.5);
+        aniso = Math.min(4, maxAniso);
+      } else {
+        // Ultra on Mobile / iPad: true crisp Retina sharpness (up to 2x DPR) + soft shadows!
+        targetRatio = Math.min(dpr, 2.0);
+        enableShadows = true;
+        shadowSize = 768;
+        aniso = Math.min(8, maxAniso);
+      }
     } else {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
-      this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-      this.flashlight.castShadow = true;
+      if (quality === 'low') {
+        targetRatio = Math.min(dpr, 0.85);
+        aniso = 1;
+      } else if (quality === 'medium') {
+        targetRatio = Math.min(dpr, 1.0);
+        aniso = Math.min(2, maxAniso);
+      } else if (quality === 'high') {
+        targetRatio = Math.min(dpr, 1.35);
+        aniso = Math.min(4, maxAniso);
+      } else {
+        targetRatio = Math.min(dpr, 2.0);
+        enableShadows = true;
+        shadowSize = 1024;
+        aniso = Math.min(8, maxAniso);
+      }
     }
+
+    this.renderer.setPixelRatio(targetRatio);
+    this.renderer.setSize(
+      Math.max(1, this.container.clientWidth),
+      Math.max(1, this.container.clientHeight),
+      false
+    );
+    this.renderer.shadowMap.enabled = enableShadows;
+    if (enableShadows) {
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      if (this.flashlight.shadow.mapSize.width !== shadowSize) {
+        this.flashlight.shadow.mapSize.set(shadowSize, shadowSize);
+        this.flashlight.shadow.map?.dispose();
+        this.flashlight.shadow.map = null;
+      }
+    }
+    this.flashlight.castShadow = enableShadows;
+
+    // Update anisotropic filtering on active world textures so hallways stay sharp at grazing angles
+    this.worldGroup.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const m of mats) {
+        const std = m as THREE.MeshStandardMaterial;
+        if (std.map && std.map.anisotropy !== aniso) {
+          std.map.anisotropy = aniso;
+          std.map.needsUpdate = true;
+        }
+        if (std.normalMap && std.normalMap.anisotropy !== aniso) {
+          std.normalMap.anisotropy = aniso;
+          std.normalMap.needsUpdate = true;
+        }
+      }
+    });
   }
 
   /** Pre-allocates reusable pooled 3D VFX meshes once at startup (ZERO lag/GC during skill casts!) */
@@ -501,7 +551,8 @@ export class HorrorScene {
     await waitFrame();
 
     onProgress?.(22, 'Painting surface & normal maps in Web Worker...');
-    const workerTex = await paintThemeTexturesAsync(theme, this.isMobileGpu);
+    const lowDetailTex = this.isMobileGpu && (this.quality === 'low' || this.quality === 'medium');
+    const workerTex = await paintThemeTexturesAsync(theme, lowDetailTex);
     await waitFrame();
 
     onProgress?.(54, 'Sculpting organic SDF characters & 3D world...');
@@ -568,6 +619,22 @@ export class HorrorScene {
 
     this.map = generateMap(seed, theme);
     const tex = workerTex ?? { ...createThemeTextures(theme), floorNormal: null, wallNormal: null };
+    const useHighDetail = !this.isMobileGpu || this.quality === 'high' || this.quality === 'ultra';
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy?.() || 1;
+    const aniso =
+      this.quality === 'ultra'
+        ? Math.min(8, maxAniso)
+        : this.quality === 'high'
+        ? Math.min(4, maxAniso)
+        : this.quality === 'medium'
+        ? Math.min(2, maxAniso)
+        : 1;
+    for (const t of [tex.floor, tex.floorNormal, tex.wall, tex.wallNormal, tex.ceiling]) {
+      if (t) {
+        t.anisotropy = aniso;
+        t.needsUpdate = true;
+      }
+    }
 
     // Balanced horror atmosphere per location (clearly readable yet spooky!)
     const themeMood: Record<LocationTheme, { bg: number; fog: number; density: number; light: number }> = {
@@ -581,7 +648,7 @@ export class HorrorScene {
     this.scene.fog = new THREE.FogExp2(mood.fog, mood.density);
 
     // Tight frustum far-clip per theme (fog is 100% opaque by ~42m indoors -> culls 70% of map for huge FPS boost!)
-    this.camera.far = theme === 'amusement_park' ? (this.isMobileGpu ? 74 : 130) : 48;
+    this.camera.far = theme === 'amusement_park' ? (useHighDetail ? 130 : 74) : 48;
     this.camera.updateProjectionMatrix();
 
     const worldW = this.map.gridWidth * CELL_SIZE;
@@ -589,9 +656,9 @@ export class HorrorScene {
 
     const floorMat = new THREE.MeshStandardMaterial({
       map: tex.floor,
-      normalMap: this.isMobileGpu ? undefined : tex.floorNormal ?? undefined,
+      normalMap: useHighDetail ? tex.floorNormal ?? undefined : undefined,
       normalScale: new THREE.Vector2(0.85, 0.85),
-      bumpMap: this.isMobileGpu || tex.floorNormal ? undefined : tex.floor,
+      bumpMap: !useHighDetail || tex.floorNormal ? undefined : tex.floor,
       bumpScale: 0.035,
       roughness: 0.9,
       metalness: 0.08,
@@ -599,9 +666,9 @@ export class HorrorScene {
     const ceilMat = new THREE.MeshLambertMaterial({ map: tex.ceiling });
     const wallMat = new THREE.MeshStandardMaterial({
       map: tex.wall,
-      normalMap: this.isMobileGpu ? undefined : tex.wallNormal ?? undefined,
+      normalMap: useHighDetail ? tex.wallNormal ?? undefined : undefined,
       normalScale: new THREE.Vector2(0.9, 0.9),
-      bumpMap: this.isMobileGpu || tex.wallNormal ? undefined : tex.wall,
+      bumpMap: !useHighDetail || tex.wallNormal ? undefined : tex.wall,
       bumpScale: 0.045,
       roughness: 0.88,
     });
@@ -1882,6 +1949,10 @@ export class HorrorScene {
     };
   }
 
+  public setNetworkPing(pingMs: number | null): void {
+    this.netPingMs = pingMs !== null ? Math.max(1, Math.min(400, pingMs)) : 40;
+  }
+
   public syncState(state: RoomStatePayload, localId: string): void {
     const wasNull = this.roomState === null;
     this.roomState = state;
@@ -3139,11 +3210,12 @@ export class HorrorScene {
         this.creatureMesh.scale.set(1, 1, 1);
       }
 
-      // ---- Smooth, velocity-predicted Entity locomotion (zero stutter across WiFi latency!) ----
+      // ---- Smooth, ping-adaptive velocity-predicted Entity locomotion ----
       const cud = this.creatureMesh.userData as Record<string, number>;
       const prevCx = this.creatureMesh.position.x;
       const prevCz = this.creatureMesh.position.z;
-      const cLeadSec = Math.min(0.14, Math.max(0, (nowMs - this.creatureNet.lastSyncMs) / 1000));
+      const maxLead = Math.max(0.09, Math.min(0.22, 0.07 + this.netPingMs / 950));
+      const cLeadSec = Math.min(maxLead, Math.max(0, (nowMs - this.creatureNet.lastSyncMs) / 1000));
       let predCx = c.x + this.creatureNet.velX * cLeadSec;
       let predCz = c.z + this.creatureNet.velZ * cLeadSec;
       if (this.map && !isWalkable(this.map, predCx, predCz, 0.25, this.roomState.doors)) {
@@ -3155,8 +3227,9 @@ export class HorrorScene {
         this.creatureMesh.position.x = c.x;
         this.creatureMesh.position.z = c.z;
       } else {
+        const cLambda = Math.max(9.5, Math.min(17, 16.5 - this.netPingMs / 35));
         this.tmpVec.set(predCx, 0, predCz);
-        this.creatureMesh.position.lerp(this.tmpVec, Math.min(1, 1 - Math.exp(-13 * dt)));
+        this.creatureMesh.position.lerp(this.tmpVec, Math.min(1, 1 - Math.exp(-cLambda * dt)));
       }
       const cMoved = Math.hypot(this.creatureMesh.position.x - prevCx, this.creatureMesh.position.z - prevCz);
       const cSpeedRaw = dt > 0 ? cMoved / dt : 0;
@@ -3381,12 +3454,14 @@ export class HorrorScene {
         ? this.camera.position.z
         : this.pos.z;
 
+    const pLambda = Math.max(10, Math.min(18, 17.5 - this.netPingMs / 35));
+    const pMaxLead = Math.max(0.09, Math.min(0.22, 0.07 + this.netPingMs / 950));
     for (const p of this.roomState.players) {
       const entry = this.playerMeshes.get(p.id);
       if (!entry) continue;
       const prevX = entry.group.position.x;
       const prevZ = entry.group.position.z;
-      const lerpAlpha = Math.min(1, 1 - Math.exp(-14 * dt));
+      const lerpAlpha = Math.min(1, 1 - Math.exp(-pLambda * dt));
 
       let desiredYaw = entry.targetYaw;
       if (p.status === 'chaired') {
@@ -3395,7 +3470,7 @@ export class HorrorScene {
         entry.group.position.set(seat.x, 0, seat.z);
         desiredYaw = seat.facingYaw;
       } else {
-        const pLeadSec = Math.min(0.14, Math.max(0, (nowMs - entry.lastSyncMs) / 1000));
+        const pLeadSec = Math.min(pMaxLead, Math.max(0, (nowMs - entry.lastSyncMs) / 1000));
         let predX = entry.targetX + entry.velX * pLeadSec;
         let predZ = entry.targetZ + entry.velZ * pLeadSec;
         if (this.map && !isWalkable(this.map, predX, predZ, 0.24, this.roomState.doors)) {
@@ -4256,9 +4331,9 @@ export class HorrorScene {
       });
     }
 
-    // Send quantized input at ~20Hz while moving/acting, or 4.5Hz heartbeat when stationary
+    // Send quantized input at ~17Hz while moving/acting, or ~2.2Hz keepalive when stationary (saves free server quota!)
     const elapsedSend = nowMs - this.lastInputSend;
-    if (elapsedSend >= 48) {
+    if (elapsedSend >= 58) {
       const qx = Math.round(this.pos.x * 100) / 100;
       const qy = Math.round(this.currentEyeHeight * 100) / 100;
       const qz = Math.round(this.pos.z * 100) / 100;
@@ -4266,7 +4341,7 @@ export class HorrorScene {
       const qPitch = Math.round(this.pitch * 1000) / 1000;
       const holdInt = this.holdingInteract || this.mobileHoldingInteract;
       const key = `${qx},${qy},${qz},${qYaw},${qPitch},${isRunning ? 1 : 0},${isCrouching ? 1 : 0},${this.flashlightOn ? 1 : 0},${holdInt ? 1 : 0}`;
-      if (key !== this.lastSentInputKey || elapsedSend >= 220) {
+      if (key !== this.lastSentInputKey || elapsedSend >= 450) {
         this.lastSentInputKey = key;
         this.lastInputSend = nowMs;
         this.callbacks.onSendInput({

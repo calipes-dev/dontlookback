@@ -67,6 +67,7 @@ interface GameHUDProps {
   onToggleMinimap?: () => void;
   onCloseMinimap?: () => void;
   pingMs: number | null;
+  serverRegion?: string | null;
   activeVerse: BibleVerse | null;
   verseMatchedCount: number;
   verseMismatch: boolean;
@@ -702,6 +703,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleMinimap,
   onCloseMinimap,
   pingMs,
+  serverRegion,
   activeVerse,
   verseMatchedCount,
   verseMismatch,
@@ -1476,7 +1478,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 }`}
               >
                 <Wifi className={isTablet || !isMobile ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} />
-                {pingMs}ms
+                {serverRegion ? `${serverRegion} · ${pingMs}ms` : `${pingMs}ms`}
               </span>
             )}
           </div>
