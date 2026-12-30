@@ -4905,10 +4905,10 @@ export class HorrorScene {
       }
     }
 
-    // Balanced horror pacing (Walk 2.95, Sprint 4.30, Crouch 1.65, Crawl 0.95; +55% Adrenaline escape after 1st bonk!)
+    // Balanced horror pacing (Walk 2.95, Sprint 4.30, Crouch 1.65, Crawl 0.95; +48% Adrenaline escape after 1st bonk!)
     const roleMult = SURVIVOR_ROLES[local.role]?.sprintSpeedMult ?? 1.0;
-    const hitBoost = hasHitAdrenaline ? 1.55 : 1.0;
-    const speedBoost = local.speedBoostTimer > 0 ? 1.34 : 1.0;
+    const hitBoost = hasHitAdrenaline ? 1.48 : 1.0;
+    const speedBoost = local.speedBoostTimer > 0 ? 1.26 : 1.0;
     const baseSpeed = isDowned ? 0.95 : isCrouching ? 1.65 : isRunning ? 4.3 * roleMult : 2.95;
     const speed = baseSpeed * hitBoost * speedBoost * supportAura * terrainMult;
 

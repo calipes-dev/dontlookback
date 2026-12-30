@@ -1069,16 +1069,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     }
     let timerId: number | null = null;
     const scheduleNext = () => {
-      const delay = 9500 + Math.random() * 5500;
+      const delay = 7200 + Math.random() * 4300;
       timerId = window.setTimeout(() => {
         if (!skillCheckRef.current) {
-          const zoneStart = 115 + Math.floor(Math.random() * 140);
+          const zoneStart = 115 + Math.floor(Math.random() * 145);
           setSkillCheck({
             angle: 0,
             zoneStart,
-            zoneSize: 64,
-            greatStart: zoneStart + 23,
-            greatSize: 18,
+            zoneSize: 52,
+            greatStart: zoneStart + 18,
+            greatSize: 15,
           });
         }
         scheduleNext();
@@ -1101,7 +1101,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       last = now;
       const cur = skillCheckRef.current;
       if (!cur) return;
-      const nextAngle = cur.angle + dt * 215; // smooth ~1.67s sweep so stopping in RED is fair on mobile & PC
+      const nextAngle = cur.angle + dt * 235; // tense ~1.53s sweep requiring crisp timing!
       if (nextAngle >= 360) {
         skillCheckRef.current = null;
         setSkillCheck(null);
@@ -1421,22 +1421,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         </>
       )}
-
-      {/* Entity Familiar Spotted Alert (Owl outdoors / Bat indoors — Entity shares its vision!) */}
-      {local &&
-        local.status === 'alive' &&
-        room.scout?.active &&
-        room.scout.spottedPlayerId === local.id &&
-        room.scout.spotTimer > 0 && (
-          <div className="fixed top-32 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2 px-4 py-2 rounded-xl bg-red-950/90 border border-red-500/80 text-red-100 shadow-[0_0_26px_rgba(239,68,68,0.6)] animate-pulse">
-            <Eye className="w-4 h-4 text-red-400 shrink-0" />
-            <span className="text-xs sm:text-sm font-black uppercase tracking-wider whitespace-nowrap">
-              {room.scout.kind === 'owl'
-                ? "ENTITY'S OWL SPOTTED YOU! IT SEES YOU!"
-                : "ENTITY'S BAT SPOTTED YOU! IT SEES YOU!"}
-            </span>
-          </div>
-        )}
 
       {/* 5-SECOND MATCH START COUNTDOWN: Clean pure white numbers 5 -> 1 ONLY (no card, no tips!) */}
       {countdownNum > 0 && !timeUpJumpscare && (

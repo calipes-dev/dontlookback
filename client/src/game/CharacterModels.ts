@@ -342,31 +342,31 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
 
   torsoGroup.add(chest, collar, lapelL, lapelR, belt, buckle, bucklePin);
 
-  // ---- GLOWING PINK-RED BEATING CHEST HEART (Identity V-style terror indicator when chased by the Entity!) ----
+  // ---- COMPACT STITCHED PINK-RED BEATING CHEST HEART (Identity V doll-style stitched heart!) ----
   const chestHeart = new THREE.Group();
   chestHeart.name = 'chestHeart';
-  chestHeart.position.set(0, 0.34, -0.02);
+  chestHeart.position.set(0, 0.35, -0.02);
   chestHeart.visible = false;
 
   const heartShape = new THREE.Shape();
-  heartShape.moveTo(0, -0.088);
-  heartShape.bezierCurveTo(-0.07, -0.042, -0.115, 0.028, -0.082, 0.078);
-  heartShape.bezierCurveTo(-0.052, 0.116, -0.006, 0.092, 0, 0.056);
-  heartShape.bezierCurveTo(0.006, 0.092, 0.052, 0.116, 0.082, 0.078);
-  heartShape.bezierCurveTo(0.115, 0.028, 0.07, -0.042, 0, -0.088);
+  heartShape.moveTo(0, -0.056);
+  heartShape.bezierCurveTo(-0.044, -0.026, -0.072, 0.018, -0.052, 0.050);
+  heartShape.bezierCurveTo(-0.033, 0.074, -0.004, 0.058, 0, 0.035);
+  heartShape.bezierCurveTo(0.004, 0.058, 0.033, 0.074, 0.052, 0.050);
+  heartShape.bezierCurveTo(0.072, 0.018, 0.044, -0.026, 0, -0.056);
 
   const heartGeo = new THREE.ExtrudeGeometry(heartShape, {
-    depth: 0.038,
+    depth: 0.022,
     bevelEnabled: true,
     bevelSegments: 2,
     steps: 1,
-    bevelSize: 0.014,
-    bevelThickness: 0.014,
+    bevelSize: 0.009,
+    bevelThickness: 0.009,
   });
   heartGeo.center();
 
   const heartCoreMat = new THREE.MeshBasicMaterial({
-    color: 0xff2666, // Vivid pink-red core
+    color: 0xe61e5c, // Deep horror pink-red stitched heart core
     transparent: true,
     opacity: 0.88,
     depthTest: false,
@@ -378,9 +378,9 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
   heartCore.renderOrder = 15;
 
   const heartHaloMat = new THREE.MeshBasicMaterial({
-    color: 0xff6296, // Soft rosy-pink expanding glow aura
+    color: 0xff548a, // Compact soft rosy-pink glow halo
     transparent: true,
-    opacity: 0.44,
+    opacity: 0.34,
     blending: THREE.AdditiveBlending,
     depthTest: false,
     depthWrite: false,
@@ -388,10 +388,49 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
   });
   const heartHalo = new THREE.Mesh(heartGeo, heartHaloMat);
   heartHalo.name = 'chestHeartHalo';
-  heartHalo.scale.setScalar(1.38);
+  heartHalo.scale.setScalar(1.22);
   heartHalo.renderOrder = 14;
 
-  chestHeart.add(heartHalo, heartCore);
+  // Dark diagonal suture seam + stitched cross-threads on BOTH front & back faces of the heart!
+  const seamMat = new THREE.MeshBasicMaterial({
+    color: 0x24040e,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: false,
+    depthWrite: false,
+    fog: false,
+  });
+  const stitchThreadMat = new THREE.MeshBasicMaterial({
+    color: 0xffd1e0,
+    transparent: true,
+    opacity: 0.9,
+    depthTest: false,
+    depthWrite: false,
+    fog: false,
+  });
+  const stitchGroup = new THREE.Group();
+  const seamGeo = new THREE.BoxGeometry(0.0055, 0.092, 0.044);
+  const seam = new THREE.Mesh(seamGeo, seamMat);
+  seam.rotation.z = -0.34;
+  seam.position.set(0.002, -0.002, 0);
+  seam.renderOrder = 16;
+  stitchGroup.add(seam);
+
+  // 5 crisp cross-stitches spanning the seam (visible from both 3rd-person back AND front!)
+  [-0.032, -0.016, 0.0, 0.016, 0.032].forEach((offset, idx) => {
+    const sx = Math.sin(0.34) * offset + 0.002;
+    const sy = Math.cos(0.34) * offset - 0.002;
+    const stitch = new THREE.Mesh(
+      new THREE.BoxGeometry(0.024, 0.0045, 0.047),
+      idx % 2 === 0 ? stitchThreadMat : seamMat
+    );
+    stitch.position.set(sx, sy, 0);
+    stitch.rotation.z = -0.34 + (idx % 2 === 0 ? 0.14 : -0.14);
+    stitch.renderOrder = 17;
+    stitchGroup.add(stitch);
+  });
+
+  chestHeart.add(heartHalo, heartCore, stitchGroup);
   chestHeart.userData.coreMat = heartCoreMat;
   chestHeart.userData.haloMat = heartHaloMat;
   chestHeart.userData.halo = heartHalo;
@@ -944,31 +983,31 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
 
   if (!body || !torso) return;
 
-  // ---- PINK-RED ENLARGING BEATING CHEST HEART WHEN CHASED BY ENTITY ----
+  // ---- COMPACT STITCHED PINK-RED BEATING CHEST HEART WHEN CHASED BY ENTITY ----
   if (chestHeart) {
     const chase = Math.max(0, Math.min(1, p.chaseIntensity ?? 0));
     const showHeart = chase > 0.05 && !p.isDowned && !p.isChaired;
     chestHeart.visible = showHeart;
     if (showHeart) {
-      // Realistic lub-dub double heartbeat accelerating smoothly with chase intensity (1.55Hz -> 3.05Hz)
-      const beatRate = 1.55 + chase * 1.5;
+      // Compact realistic lub-dub heartbeat: swells slightly bigger then contracts back smoothly!
+      const beatRate = 1.45 + chase * 1.45;
       const cycle = (p.time * beatRate) % 1;
-      const lub = Math.exp(-Math.pow((cycle - 0.14) / 0.075, 2));
-      const dub = 0.72 * Math.exp(-Math.pow((cycle - 0.34) / 0.085, 2));
+      const lub = Math.exp(-Math.pow((cycle - 0.14) / 0.07, 2));
+      const dub = 0.65 * Math.exp(-Math.pow((cycle - 0.33) / 0.08, 2));
       const beat = Math.min(1, lub + dub);
-      const baseScale = 0.85 + chase * 0.42;
-      const s = baseScale + beat * (0.42 + chase * 0.34);
-      chestHeart.scale.set(s, s, s * 0.92);
+      const restScale = 0.84 + chase * 0.1;
+      const s = restScale + beat * (0.22 + chase * 0.12);
+      chestHeart.scale.set(s, s, s * 0.94);
 
       const coreMat = chestHeart.userData.coreMat as THREE.MeshBasicMaterial | undefined;
       const haloMat = chestHeart.userData.haloMat as THREE.MeshBasicMaterial | undefined;
       const halo = chestHeart.userData.halo as THREE.Mesh | undefined;
       if (coreMat) {
-        coreMat.opacity = 0.62 + chase * 0.25 + beat * 0.13;
+        coreMat.opacity = 0.72 + chase * 0.16 + beat * 0.12;
       }
       if (haloMat && halo) {
-        haloMat.opacity = 0.22 + chase * 0.22 + beat * 0.36;
-        const hs = 1.28 + beat * 0.52;
+        haloMat.opacity = 0.16 + chase * 0.14 + beat * 0.24;
+        const hs = 1.16 + beat * 0.24;
         halo.scale.setScalar(hs);
       }
     }

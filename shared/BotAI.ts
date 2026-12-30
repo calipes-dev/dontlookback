@@ -403,18 +403,18 @@ export class BotAIController {
 
   private computeBotSpeed(bot: PlayerState, running: boolean, ctx: BotContext): number {
     const roleMult = SURVIVOR_ROLES[bot.role]?.sprintSpeedMult ?? 1.0;
-    const hitBoost = bot.hitBoostTimer > 0 ? 1.55 : 1.0;
-    const supportBoost = bot.speedBoostTimer > 0 ? 1.34 : 1.0;
+    const hitBoost = bot.hitBoostTimer > 0 ? 1.48 : 1.0;
+    const supportBoost = bot.speedBoostTimer > 0 ? 1.26 : 1.0;
     let aura = 1.0;
     for (const other of ctx.players.values()) {
       if (other.id !== bot.id && other.role === 'support' && other.status === 'alive') {
-        if (Math.hypot(other.x - bot.x, other.z - bot.z) < 14) {
-          aura = 1.06;
+        if (Math.hypot(other.x - bot.x, other.z - bot.z) < 13) {
+          aura = 1.05;
           break;
         }
       }
     }
-    const base = running ? 4.25 * roleMult : 2.95;
+    const base = running ? 4.15 * roleMult : 2.9;
     return base * hitBoost * supportBoost * aura;
   }
 

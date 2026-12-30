@@ -880,7 +880,7 @@ export class GameEngine {
         this.registerNoise(pl.x, pl.z, 18);
         const cDist = Math.hypot(this.creature.x - pl.x, this.creature.z - pl.z);
         if (cDist < 3.4) {
-          this.stunCreature(3.2, `${p.name} slammed a pallet and STUNNED the Entity!`);
+          this.stunCreature(2.6, `${p.name} slammed a pallet and STUNNED the Entity!`);
           p.score += 200;
         } else {
           this.emitEvent({
@@ -1067,28 +1067,28 @@ export class GameEngine {
       if (!sh || sh.completed) return;
       if (outcome === 'great') {
         p.score += 75;
-        this.advanceShrine(sh, 8, p);
+        this.advanceShrine(sh, 6, p);
         this.emitEvent({
           id: `evt_sc_${now}`,
           type: 'skill_check_great',
           x: sh.x,
           z: sh.z,
-          message: 'GREAT STOP! (+8% Shrine)',
+          message: 'GREAT STOP! (+6% Shrine)',
           sound: 'skill_check_great',
           playerId: p.id,
           timestamp: now,
         });
       } else if (outcome === 'good') {
         p.score += 25;
-        this.advanceShrine(sh, 4, p);
+        this.advanceShrine(sh, 2.5, p);
       } else {
-        sh.progress = Math.max(0, sh.progress - 5);
+        sh.progress = Math.max(0, sh.progress - 8);
         p.shockTimer = 2.0;
         this.activeChannels.delete(p.id);
         this.holdingInteract.delete(p.id);
         p.actionLabel = null;
         p.actionProgress = 0;
-        this.registerNoise(sh.x, sh.z, 38);
+        this.registerNoise(sh.x, sh.z, 42);
         this.emitEvent({
           id: `evt_sc_${now}`,
           type: 'skill_check_miss',
@@ -1106,30 +1106,30 @@ export class GameEngine {
       if (!gate || gate.isOpen) return;
       if (outcome === 'great') {
         p.score += 75;
-        gate.unlockProgress = Math.min(100, gate.unlockProgress + 8);
+        gate.unlockProgress = Math.min(100, gate.unlockProgress + 6);
         p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
         this.emitEvent({
           id: `evt_sc_${now}`,
           type: 'skill_check_great',
           x: gate.x,
           z: gate.z,
-          message: 'GREAT STOP! (+8% Gate)',
+          message: 'GREAT STOP! (+6% Gate)',
           sound: 'skill_check_great',
           playerId: p.id,
           timestamp: now,
         });
       } else if (outcome === 'good') {
         p.score += 25;
-        gate.unlockProgress = Math.min(100, gate.unlockProgress + 4);
+        gate.unlockProgress = Math.min(100, gate.unlockProgress + 2.5);
         p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
       } else {
-        gate.unlockProgress = Math.max(0, gate.unlockProgress - 5);
+        gate.unlockProgress = Math.max(0, gate.unlockProgress - 8);
         p.shockTimer = 2.0;
         this.activeChannels.delete(p.id);
         this.holdingInteract.delete(p.id);
         p.actionLabel = null;
         p.actionProgress = 0;
-        this.registerNoise(gate.x, gate.z, 38);
+        this.registerNoise(gate.x, gate.z, 42);
         this.emitEvent({
           id: `evt_sc_${now}`,
           type: 'skill_check_miss',
@@ -1171,7 +1171,7 @@ export class GameEngine {
     if (!hasLineOfSight(this.map, p.x, p.z, this.creature.x, this.creature.z, this.doors)) return;
 
     p.score += 150;
-    this.stunCreature(2.2, `${p.name} BLINDED the Entity with their flashlight!`, p.id);
+    this.stunCreature(1.9, `${p.name} BLINDED the Entity with their flashlight!`, p.id);
     this.emitEvent({
       id: `evt_blind_${Date.now()}`,
       type: 'entity_blinded',
@@ -1227,12 +1227,12 @@ export class GameEngine {
     p.skillCooldown = roleDef.skillCooldown;
 
     if (p.role === 'healer') {
-      // Sanctuary Mend: heals +0.5 Heart (half heart) to self AND nearby teammates within 15m!
+      // Sanctuary Mend: heals +0.5 Heart (half heart) to self AND nearby teammates within 14m!
       let healedNames: string[] = [];
       for (const ally of this.players.values()) {
         if (ally.status !== 'alive') continue;
         const d = Math.hypot(ally.x - p.x, ally.z - p.z);
-        if (d <= 15.0 && ally.hearts < ally.maxHearts) {
+        if (d <= 14.0 && ally.hearts < ally.maxHearts) {
           ally.hearts = Math.min(ally.maxHearts, Math.round((ally.hearts + 0.5) * 10) / 10);
           healedNames.push(ally.name);
         }
@@ -1253,8 +1253,8 @@ export class GameEngine {
         timestamp: Date.now(),
       });
     } else if (p.role === 'decoder') {
-      // Sacred Focus: +18% surge to nearest Shrine & +45% decode speed for 9s!
-      p.decodeBoostTimer = 9.0;
+      // Sacred Focus: +12% surge to nearest Shrine & +35% decode speed for 8s!
+      p.decodeBoostTimer = 8.0;
       let bestShrine: ShrineData | null = null;
       let bestD = Infinity;
       for (const sh of this.shrines) {
@@ -1266,7 +1266,7 @@ export class GameEngine {
         }
       }
       if (bestShrine) {
-        this.advanceShrine(bestShrine, 18, p);
+        this.advanceShrine(bestShrine, 12, p);
       }
       this.emitEvent({
         id: `evt_${Date.now()}`,
@@ -1275,15 +1275,15 @@ export class GameEngine {
         z: bestShrine?.z ?? p.z,
         vfx: 'decode',
         playerId: p.id,
-        message: `${p.name} activated Sacred Focus (+18% Shrine & +45% decode)!`,
+        message: `${p.name} activated Sacred Focus (+12% Shrine & +35% decode)!`,
         sound: 'skill_decode',
         timestamp: Date.now(),
       });
     } else if (p.role === 'rescuer') {
-      // Holy Intervention: blinding prayer shockwave (12m) stuns Entity for 3.0s!
+      // Holy Intervention: blinding prayer shockwave (11m) stuns Entity for 2.4s!
       const dist = Math.hypot(this.creature.x - p.x, this.creature.z - p.z);
-      if (dist <= 12.0) {
-        this.stunCreature(3.0, `${p.name} unleashed Holy Intervention — Entity stunned!`, p.id);
+      if (dist <= 11.0) {
+        this.stunCreature(2.4, `${p.name} unleashed Holy Intervention — Entity stunned!`, p.id);
         p.score += 180;
       } else {
         this.emitEvent({
@@ -1299,12 +1299,12 @@ export class GameEngine {
         });
       }
     } else if (p.role === 'support') {
-      // Wind of Grace: grants +34% movement speed for 7s to self AND all teammates within 17m!
+      // Wind of Grace: grants +26% movement speed for 6s to self AND teammates within 15m!
       let boosted = 0;
       for (const ally of this.players.values()) {
         if (ally.status !== 'alive') continue;
-        if (Math.hypot(ally.x - p.x, ally.z - p.z) <= 17.0) {
-          ally.speedBoostTimer = Math.max(ally.speedBoostTimer, 7.0);
+        if (Math.hypot(ally.x - p.x, ally.z - p.z) <= 15.0) {
+          ally.speedBoostTimer = Math.max(ally.speedBoostTimer, 6.0);
           boosted++;
         }
       }
@@ -1316,7 +1316,7 @@ export class GameEngine {
         z: p.z,
         vfx: 'speed',
         playerId: p.id,
-        message: `${p.name} cast Wind of Grace (+34% Speed to ${boosted} survivor${boosted === 1 ? '' : 's'})!`,
+        message: `${p.name} cast Wind of Grace (+26% Speed to ${boosted} survivor${boosted === 1 ? '' : 's'})!`,
         sound: 'skill_speed',
         timestamp: Date.now(),
       });
@@ -1325,7 +1325,7 @@ export class GameEngine {
     this.broadcastState();
   }
 
-  /** Reciting a Bible verse aloud: surges Shrine progress (+35%) AND repels approaching Entity! */
+  /** Reciting a Bible verse aloud: surges Shrine progress (+14%) AND repels approaching Entity! */
   public handleRepelCreature(id: string): void {
     if (this.phase !== 'playing') return;
     const p = this.players.get(id);
@@ -1335,16 +1335,16 @@ export class GameEngine {
       (sh) => !sh.completed && Math.hypot(sh.x - p.x, sh.z - p.z) < 3.5
     );
     if (nearShrine) {
-      this.advanceShrine(nearShrine, 22, p);
+      this.advanceShrine(nearShrine, 14, p);
     }
 
     const dist = Math.hypot(p.x - this.creature.x, p.z - this.creature.z);
-    if (dist <= 22) {
+    if (dist <= 20) {
       this.creature.behavior = 'retreat';
       this.creature.mimicMode = 'none';
       this.creature.targetPlayerId = null;
       this.creature.speed = 5.6;
-      this.behaviorTimer = 7.5;
+      this.behaviorTimer = 6.0;
       this.witnessedHidingSpotId = null;
       this.targetPos = this.pickFarthestWalkablePoint(p.x, p.z);
       this.entityPath = [];
@@ -1429,18 +1429,18 @@ export class GameEngine {
     }
   }
 
-  /** Returns balanced dynamic Entity escalation stats across the 20-minute match */
+  /** Returns dynamic Entity escalation stats scaling with BOTH Shrines Cleansed and match time! */
   private getEntityPhaseStats(): { patrol: number; chase: number; cooldown: number } {
-    if (this.gatesPowered || this.matchElapsed >= 840) {
-      // Late / Endgame Bloodlust (14:00 - 20:00 or Gates Powered) — intense & lethal, escapable with pallets/skills!
-      return { patrol: 3.35, chase: 4.55, cooldown: 1.8 };
+    if (this.gatesPowered || this.shrinesCompleted >= 4 || this.matchElapsed >= 480) {
+      // Endgame Bloodlust (4+ Shrines, Gates Powered, or 8:00+) — relentless hunter!
+      return { patrol: 3.75, chase: 5.15, cooldown: 1.45 };
     }
-    if (this.matchElapsed >= 420) {
-      // Mid Game Escalation (7:00 - 14:00)
-      return { patrol: 3.1, chase: 4.35, cooldown: 1.95 };
+    if (this.shrinesCompleted >= 2 || this.matchElapsed >= 240) {
+      // Mid Game Escalation (2-3 Shrines or 4:00+)
+      return { patrol: 3.45, chase: 4.9, cooldown: 1.65 };
     }
-    // Early Stalker Phase (0:00 - 7:00) — outpaces walking (2.95), fair & tense against sprinting (4.30)!
-    return { patrol: 2.85, chase: 4.15, cooldown: 2.1 };
+    // Early Stalker Phase — faster than straight-line sprinting (4.65 vs 4.30) so pallets, corners & skills matter!
+    return { patrol: 3.2, chase: 4.65, cooldown: 1.85 };
   }
 
   /** 1-Heart Bonk System: 1.0 -> 0.5 (Half Heart), 0.5 -> 0 (Knockdown!) + Reveals Entity for 3s ONLY on bonk! */
@@ -1466,17 +1466,18 @@ export class GameEngine {
 
     p.hearts = Math.max(0, Math.round((p.hearts - 0.5) * 10) / 10);
     if (p.hearts > 0) {
-      // 1st bonk: Half Heart (1/2) + rotating crown of daze stars (2.8s) + balanced 4.0s escape adrenaline burst!
-      // Pause the Entity from chasing for 2.0s (blade-wipe gloat) so the player can break LOS cleanly!
-      this.creature.attackCooldown = Math.max(this.getEntityPhaseStats().cooldown, 2.2);
-      this.bonkChasePauseTimer = 2.0;
+      // 1st bonk: Half Heart (1/2) + daze stars (2.4s) + tense 2.9s escape burst!
+      // Brief 1.35s blade-wipe pause so you must break LOS around corners instead of running straight!
+      this.creature.attackCooldown = Math.max(this.getEntityPhaseStats().cooldown, 1.75);
+      this.bonkChasePauseTimer = 1.35;
+      this.chaseDuration = 0;
       this.creature.behavior = 'patrol';
       this.creature.targetPlayerId = null;
       this.creature.speed = 0;
       this.entityPath = [];
       this.lastSeenPos = null;
-      p.hitBoostTimer = 4.0;
-      p.dazedTimer = 2.8;
+      p.hitBoostTimer = 2.9;
+      p.dazedTimer = 2.4;
       this.emitEvent({
         id: `evt_${Date.now()}`,
         type: 'player_hit',
@@ -1489,9 +1490,9 @@ export class GameEngine {
         timestamp: Date.now(),
       });
     } else {
-      // 2nd bonk: 0 Hearts -> KNOCKDOWN + spinning daze stars! (60s bleedout paced for 20-min match)
+      // 2nd bonk: 0 Hearts -> KNOCKDOWN + spinning daze stars! (42s bleedout creates urgent rescues!)
       p.status = 'downed';
-      p.downedTimer = 60;
+      p.downedTimer = 42;
       p.dazedTimer = 5.0;
       p.isRunning = false;
       p.isCrouching = true;
@@ -1514,7 +1515,7 @@ export class GameEngine {
 
   private chairSurvivor(p: PlayerState): void {
     this.creature.mimicMode = 'none';
-    this.creature.attackCooldown = 1.6;
+    this.creature.attackCooldown = 1.4;
     p.hearts = 0;
     p.downedTimer = 0;
     p.chairCount += 1;
@@ -1555,7 +1556,7 @@ export class GameEngine {
       p.yaw = bestChair.rotation + Math.PI;
     }
     p.status = 'chaired';
-    p.chairTimer = p.chairCount === 1 ? 120 : 75; // 2:00 on 1st capture, 1:15 on 2nd capture (20-min balance)
+    p.chairTimer = p.chairCount === 1 ? 75 : 48; // Urgent 1:15 on 1st capture, 48s on 2nd capture!
     this.emitEvent({
       id: `evt_${Date.now()}`,
       type: 'player_chaired',
@@ -1794,7 +1795,8 @@ export class GameEngine {
           continue;
         }
         const roleDef = SURVIVOR_ROLES[p.role];
-        const decodeBoost = p.decodeBoostTimer > 0 ? 1.45 : 1.0;
+        const decodeBoost = p.decodeBoostTimer > 0 ? 1.35 : 1.0;
+        const botPace = p.isBot ? 0.8 : 1.0;
 
         if (chan.kind === 'shrine') {
           const sh = this.shrines.find((s) => s.id === chan.targetId);
@@ -1803,8 +1805,8 @@ export class GameEngine {
             p.actionLabel = null;
             p.actionProgress = 0;
           } else {
-            // Balanced match pacing: ~54s base, ~40s Decoder, faster with Sacred Focus & Bible verses!
-            this.advanceShrine(sh, 1.85 * roleDef.decodeSpeedMult * decodeBoost * dt, p);
+            // Tense survival-horror decode pacing (~75s base, ~60s Decoder; AI bots assist without solo-carrying!)
+            this.advanceShrine(sh, 1.32 * roleDef.decodeSpeedMult * decodeBoost * botPace * dt, p);
           }
         } else if (chan.kind === 'gate') {
           const gate = this.exitGates.find((g) => g.id === chan.targetId);
@@ -1815,7 +1817,7 @@ export class GameEngine {
           } else {
             gate.unlockProgress = Math.min(
               100,
-              gate.unlockProgress + 4.2 * roleDef.decodeSpeedMult * dt
+              gate.unlockProgress + 3.0 * roleDef.decodeSpeedMult * botPace * dt
             );
             p.actionProgress = Math.round(gate.unlockProgress * 10) / 10;
             if (gate.unlockProgress >= 100) {
@@ -1848,7 +1850,7 @@ export class GameEngine {
             p.actionProgress = 0;
           } else {
             p.actionProgress =
-              Math.round(Math.min(100, p.actionProgress + 42 * roleDef.rescueSpeedMult * dt) * 10) / 10;
+              Math.round(Math.min(100, p.actionProgress + 36 * roleDef.rescueSpeedMult * dt) * 10) / 10;
             if (p.actionProgress >= 100) {
               ch.occupantId = null;
               victim.chairId = null;
@@ -1858,7 +1860,7 @@ export class GameEngine {
               victim.isCrouching = false;
               victim.isRunning = false;
               victim.flashlightOn = true;
-              victim.hitBoostTimer = p.role === 'rescuer' ? 3.8 : 3.2;
+              victim.hitBoostTimer = p.role === 'rescuer' ? 2.8 : 2.3;
               // Ensure rescued survivor lands on guaranteed walkable ground (never wedged in a wall-side chair!)
               if (this.map && !isWalkable(this.map, victim.x, victim.z, 0.36, this.doors)) {
                 victim.x = p.x;
@@ -1892,7 +1894,7 @@ export class GameEngine {
             p.actionProgress = 0;
           } else {
             p.actionProgress =
-              Math.round(Math.min(100, p.actionProgress + 26 * roleDef.reviveSpeedMult * dt) * 10) / 10;
+              Math.round(Math.min(100, p.actionProgress + 22 * roleDef.reviveSpeedMult * dt) * 10) / 10;
             if (p.actionProgress >= 100) {
               victim.status = 'alive';
               victim.hearts = 0.5;
@@ -1901,7 +1903,7 @@ export class GameEngine {
               victim.isRunning = false;
               victim.flashlightOn = true;
               victim.downedTimer = 0;
-              victim.hitBoostTimer = 3.0;
+              victim.hitBoostTimer = 2.2;
               p.score += 200;
               this.activeChannels.delete(p.id);
               p.actionLabel = null;
@@ -2010,11 +2012,11 @@ export class GameEngine {
     }
     this.eventCooldown -= dt;
     if (this.eventCooldown <= 0) {
-      // Richer creepy horror ambiance every 11-18 seconds
-      this.eventCooldown = 11 + Math.random() * 7;
-      if (Math.random() < 0.34 && !this.powerOutage) {
+      // Richer creepy horror ambiance & power outages every 9-15 seconds
+      this.eventCooldown = 9 + Math.random() * 6;
+      if (Math.random() < 0.38 && !this.powerOutage) {
         this.powerOutage = true;
-        this.powerOutageTimer = 11 + Math.random() * 6;
+        this.powerOutageTimer = 12 + Math.random() * 6;
         this.emitEvent({
           id: `evt_${now}`,
           type: 'power_outage',
@@ -2076,22 +2078,19 @@ export class GameEngine {
         this.scout.behavior = 'flying';
         this.scout.spottedPlayerId = null;
         this.scout.spotTimer = 0;
-        this.scoutActiveTimer = 36 + Math.random() * 10;
+        this.scoutActiveTimer = 40 + Math.random() * 12;
         this.scoutHopCooldown = 7 + Math.random() * 5;
         this.scoutHopTimer = 0;
-        this.scoutSqueakTimer = 2.5;
+        this.scoutSqueakTimer = 2.2;
         this.scoutTargetPos = this.pickScoutWaypoint();
         this.scoutPath = [];
         this.scoutRepathTimer = 0;
+        // Audio-only eerie summon squeak (no screen-blocking text banner!)
         this.emitEvent({
           id: `evt_scout_${now}`,
           type: 'scout_summoned',
           x: this.creature.x,
           z: this.creature.z,
-          message:
-            kind === 'owl'
-              ? "🦉 The Entity unleashed its Red-Eyed Owl to scout!"
-              : "🦇 The Entity unleashed its Red-Eyed Bat to scout!",
           sound: kind === 'owl' ? 'owl_squeak' : 'bat_squeak',
           timestamp: now,
         });
@@ -2117,7 +2116,7 @@ export class GameEngine {
         this.scout.behavior = 'perched';
         this.scout.spottedPlayerId = null;
         this.scout.spotTimer = 0;
-        this.scoutSkillCooldown = 13 + Math.random() * 6;
+        this.scoutSkillCooldown = 9 + Math.random() * 4;
         return;
       }
       this.moveScoutToward(this.creature.x, this.creature.z, 6.8, dt, false);
@@ -2125,7 +2124,7 @@ export class GameEngine {
     }
 
     // 3. Vision Scan: look for any non-hiding alive/downed survivor in range + LOS!
-    const sightRange = kind === 'owl' ? 18.5 : 15.0;
+    const sightRange = kind === 'owl' ? 19.5 : 16.0;
     let seenSurvivor: PlayerState | null = null;
     let seenDist = Infinity;
     for (const p of this.players.values()) {
@@ -2136,7 +2135,7 @@ export class GameEngine {
       const canSee =
         d < effectiveRange &&
         hasLineOfSight(this.map, this.scout.x, this.scout.z, p.x, p.z, this.doors);
-      if ((canSee || d < 5.2) && d < seenDist) {
+      if ((canSee || d < 5.5) && d < seenDist) {
         seenDist = d;
         seenSurvivor = p;
       }
@@ -2145,11 +2144,11 @@ export class GameEngine {
     if (seenSurvivor) {
       const prevSpotted = this.scout.spottedPlayerId;
       this.scout.spottedPlayerId = seenSurvivor.id;
-      this.scout.spotTimer = 4.5;
+      this.scout.spotTimer = 4.8;
       this.scout.behavior = 'spotting';
       this.scoutHopTimer = 0;
 
-      // Alert survivors + emit eerie owl/bat screech-squeak!
+      // Pure creepy screech-squeak SFX (zero text banner hindering player's vision!)
       if (prevSpotted !== seenSurvivor.id || now - this.scoutLastAlertAt > 5500) {
         this.scoutLastAlertAt = now;
         this.emitEvent({
@@ -2158,10 +2157,6 @@ export class GameEngine {
           x: this.scout.x,
           z: this.scout.z,
           playerId: seenSurvivor.id,
-          message:
-            kind === 'owl'
-              ? `🦉 THE ENTITY'S OWL SPOTTED ${seenSurvivor.name.toUpperCase()}!`
-              : `🦇 THE ENTITY'S BAT SPOTTED ${seenSurvivor.name.toUpperCase()}!`,
           sound: kind === 'owl' ? 'owl_screech' : 'bat_screech',
           timestamp: now,
         });
@@ -2569,9 +2564,10 @@ export class GameEngine {
       }
       this.lastTargetPos.set(bestTarget.id, { x: bestTarget.x, z: bestTarget.z });
 
-      // Balanced 20-minute chase pacing (4.15 -> 4.35 -> 4.55 m/s; slows to 1.9 during post-bonk cooldown!)
+      // Dynamic chase speed with Chase Bloodlust (+0.35 m/s ramp after 8.5s unbroken pursuit!)
       const phaseStats = this.getEntityPhaseStats();
-      const chaseSpeed = this.creature.attackCooldown > 0.9 ? 1.9 : phaseStats.chase;
+      const bloodlust = this.chaseDuration > 8.5 ? Math.min(0.35, (this.chaseDuration - 8.5) * 0.05) : 0;
+      const chaseSpeed = this.creature.attackCooldown > 0.7 ? 2.2 : phaseStats.chase + bloodlust;
       this.creature.speed = chaseSpeed;
       this.moveCreaturePath(aimX, aimZ, chaseSpeed, dt, now, true);
 
@@ -2616,6 +2612,7 @@ export class GameEngine {
         this.moveCreaturePath(this.lastSeenPos.x, this.lastSeenPos.z, 3.6, dt, now, true);
         return;
       }
+      this.chaseDuration = 0;
       this.creature.behavior = 'patrol';
       this.creature.targetPlayerId = null;
       this.targetPos = this.pickShrineToGuard(now);
