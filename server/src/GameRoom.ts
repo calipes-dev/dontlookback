@@ -30,6 +30,11 @@ export class GameRoom extends GameEngine {
             needsFullKeyframeFast(this.lastWorldSnap, state) ||
             this.ticksSinceKeyframe >= 300;
 
+          // Skip redundant 20Hz broadcasts during non-playing idle lobby/ended phases (frees Render 0.1 vCPU for instant ping echoes!)
+          if (state.phase !== 'playing' && state.phase !== 'loading' && !forceFull) {
+            return;
+          }
+
           if (forceFull) {
             this.ticksSinceKeyframe = 0;
             this.lastWorldSnap = captureWorldSnapshot(state);

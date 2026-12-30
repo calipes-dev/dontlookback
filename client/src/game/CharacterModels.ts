@@ -205,7 +205,34 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
     new THREE.MeshStandardMaterial({ color: 0x1c2026, metalness: 0.62, roughness: 0.36 })
   );
 
-  // Ground FX rings (outside bodyPivot so they stay flat on floor)
+  // Ground FX rings + AAA soft radial contact shadow (anchors boots visually to floors on all quality tiers!)
+  const contactShadowTex = (() => {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    g.addColorStop(0, 'rgba(0,0,0,0.68)');
+    g.addColorStop(0.55, 'rgba(0,0,0,0.28)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const t = new THREE.CanvasTexture(c);
+    t.needsUpdate = true;
+    return t;
+  })();
+  const contactShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.95, 0.95),
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+    })
+  );
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = 0.016;
+  root.add(contactShadow);
+
   const downedRing = new THREE.Mesh(
     new THREE.RingGeometry(0.45, 0.68, 24),
     new THREE.MeshBasicMaterial({

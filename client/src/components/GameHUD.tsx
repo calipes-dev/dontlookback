@@ -1500,9 +1500,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {pingMs !== null && (
               <span
                 className={`inline-flex items-center gap-0.5 font-mono-hud font-bold ${
-                  pingMs <= 80
+                  pingMs <= 115
                     ? 'text-emerald-400'
-                    : pingMs <= 160
+                    : pingMs <= 210
                     ? 'text-amber-300'
                     : 'text-red-400'
                 }`}

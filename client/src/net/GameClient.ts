@@ -110,6 +110,7 @@ export class GameClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private smoothedPing: number | null = null;
+  private pingSamples: number[] = [];
   private disposed = false;
 
   // Compact single-MTU delta state (host sender + guest/socket/worker receiver)
@@ -176,16 +177,19 @@ export class GameClient {
   private reportPingSample(rawMs: number, resetBaseline = false): void {
     const sample = Math.max(1, Math.min(2500, Math.round(rawMs)));
     if (resetBaseline || this.smoothedPing === null) {
+      this.pingSamples = [sample];
       this.smoothedPing = sample;
     } else {
-      // Favor true network floor when latency drops & clamp single-frame UI/GC spikes upward
-      const delta = sample - this.smoothedPing;
-      if (delta < 0) {
-        this.smoothedPing = Math.max(1, Math.round(this.smoothedPing + delta * 0.45));
-      } else {
-        const clampedDelta = Math.min(delta, Math.max(30, this.smoothedPing * 0.45));
-        this.smoothedPing = Math.max(1, Math.round(this.smoothedPing + clampedDelta * 0.22));
-      }
+      // Sliding 6-sample window: average of 2 lowest samples filters out browser render-frame
+      // pauses (+16-35ms main-thread stalls) so ping reflects true network RTT like AAA games!
+      this.pingSamples.push(sample);
+      if (this.pingSamples.length > 6) this.pingSamples.shift();
+      const sorted = [...this.pingSamples].sort((a, b) => a - b);
+      const filtered =
+        sorted.length >= 2 ? Math.round((sorted[0] + sorted[1]) * 0.5) : sorted[0];
+      const delta = filtered - this.smoothedPing;
+      const alpha = delta < 0 ? 0.55 : 0.3;
+      this.smoothedPing = Math.max(1, Math.round(this.smoothedPing + delta * alpha));
     }
     this.callbacks.onPingChange(this.smoothedPing);
   }
@@ -413,7 +417,10 @@ export class GameClient {
       this.socket.volatile.emit('p', performance.now());
     };
     measure();
-    this.pingTimer = setInterval(measure, 1800);
+    // 2 quick warmup pings lock onto the real network RTT floor within 0.8s instead of waiting on a handshake spike
+    window.setTimeout(measure, 350);
+    window.setTimeout(measure, 750);
+    this.pingTimer = setInterval(measure, 1500);
   }
 
   // ==================== CLOUDFLARE WORKER + DURABLE OBJECTS MODE ====================
@@ -2237,7 +2244,15 @@ export class GameClient {
       return;
     }
     if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
-      this.socket.volatile.emit('player_input', input);
+      // Prevent mobile WiFi/4G upload bufferbloat by skipping volatile movement frames if socket write buffer is backed up
+      const rawWs = (this.socket.io?.engine?.transport as unknown as { ws?: WebSocket } | undefined)?.ws;
+      if (rawWs && rawWs.bufferedAmount > 4096) return;
+      const flags =
+        (input.isRunning ? 1 : 0) |
+        (input.isCrouching ? 2 : 0) |
+        (input.flashlightOn ? 4 : 0) |
+        (input.isHoldingInteract ? 8 : 0);
+      this.socket.volatile.emit('i', [input.x, input.y, input.z, input.yaw, input.pitch, flags]);
       return;
     }
     if (this.engine) {

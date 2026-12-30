@@ -36,6 +36,7 @@ import {
   enhanceWetSurfaceMaterial,
   horrorShaderUniforms,
 } from './HorrorShaders';
+import { HorrorEnvironmentIBL } from './HorrorEnvironmentIBL';
 import { paintThemeTexturesAsync, WorkerThemeTextures } from './WorkerTextureLoader';
 import {
   ArticulatedCritter,
@@ -236,7 +237,16 @@ export class HorrorScene {
   private blindCooldown = 0;
   private skillCastTimers = new Map<string, number>();
   private hitShakeTimer = 0;
-  private ceilingLights: { x: number; z: number; color: number; mesh: THREE.Mesh; flickering: boolean; broken: boolean }[] = [];
+  private ceilingLights: {
+    x: number;
+    z: number;
+    color: number;
+    mesh: THREE.Mesh;
+    cone?: THREE.Mesh;
+    flickering: boolean;
+    broken: boolean;
+  }[] = [];
+  private envIbl: HorrorEnvironmentIBL;
   private pooledRoomLights: THREE.PointLight[] = [];
   private glbMixers: AnimatedGLBHandle[] = [];
   private particles: THREE.Points | null = null;
@@ -339,8 +349,11 @@ export class HorrorScene {
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.42;
+    this.renderer.toneMappingExposure = 1.38;
     container.appendChild(this.renderer.domElement);
+    this.envIbl = new HorrorEnvironmentIBL(this.renderer);
+    this.scene.environment = this.envIbl.getEnvironment('menu');
+    this.scene.environmentIntensity = 0.68;
 
     // Rich cinematic horror color & shadow shading: cool slate sky fill, warm earthy bounce & raking rim light
     const hemi = new THREE.HemisphereLight(0x5b6f8c, 0x1e1816, 0.88);
@@ -729,9 +742,17 @@ export class HorrorScene {
   public setupMenuHallway(): void {
     this.menuMode = true;
     this.clearWorld();
+    this.scene.environment = this.envIbl.getEnvironment('menu');
+    this.scene.environmentIntensity = 0.7;
     const tex = createThemeTextures('school');
-    const floorMat = new THREE.MeshStandardMaterial({ map: tex.floor, roughness: 0.92 });
-    const wallMat = new THREE.MeshStandardMaterial({ map: tex.wall, roughness: 0.9 });
+    const floorMat = enhanceArchitectureMaterial(
+      new THREE.MeshStandardMaterial({ map: tex.floor, roughness: 0.84, metalness: 0.1 }),
+      'floor'
+    );
+    const wallMat = enhanceArchitectureMaterial(
+      new THREE.MeshStandardMaterial({ map: tex.wall, roughness: 0.86, metalness: 0.05 }),
+      'wall'
+    );
 
     const { lamp, dolls } = buildMenuBackdropRoom(this.worldGroup, floorMat, wallMat);
     this.menuLampGroup = lamp;
@@ -862,6 +883,8 @@ export class HorrorScene {
     const mood = themeMood[theme];
     this.scene.background = new THREE.Color(mood.bg);
     this.scene.fog = new THREE.FogExp2(mood.fog, mood.density);
+    this.scene.environment = this.envIbl.getEnvironment(theme);
+    this.scene.environmentIntensity = theme === 'amusement_park' ? 0.78 : 0.68;
 
     // Tight frustum far-clip per theme (fog is 100% opaque by ~42m indoors -> culls 70% of map for huge FPS boost!)
     this.camera.far = theme === 'amusement_park' ? (useHighDetail ? 130 : 74) : 48;
@@ -1656,7 +1679,25 @@ export class HorrorScene {
       }
     }
 
-    // Emissive ceiling fixtures (illuminated dynamically by our 3-PointLight pool for silky 60 FPS!)
+    // Emissive ceiling fixtures + AAA Volumetric Atmospheric Light Shafts (soft additive god-ray cones!)
+    let volConeGeo: THREE.ConeGeometry | null = null;
+    let volConeAlpha: THREE.CanvasTexture | null = null;
+    if (theme !== 'amusement_park') {
+      volConeGeo = new THREE.ConeGeometry(1.55, 3.15, 14, 1, true);
+      const vc = document.createElement('canvas');
+      vc.width = 32;
+      vc.height = 128;
+      const vctx = vc.getContext('2d')!;
+      const vg = vctx.createLinearGradient(0, 0, 0, 128);
+      vg.addColorStop(0, 'rgba(255,255,255,0.68)');
+      vg.addColorStop(0.45, 'rgba(255,255,255,0.20)');
+      vg.addColorStop(1, 'rgba(255,255,255,0)');
+      vctx.fillStyle = vg;
+      vctx.fillRect(0, 0, 32, 128);
+      volConeAlpha = new THREE.CanvasTexture(vc);
+    }
+    const volStride = this.isMobileGpu ? 3 : 2;
+
     for (let li = 0; li < this.map.lights.length; li++) {
       const l = this.map.lights[li];
       const isEmergencyRed = theme === 'underground' && li % 3 === 1;
@@ -1666,14 +1707,30 @@ export class HorrorScene {
         new THREE.MeshBasicMaterial({ color: bulbColor })
       );
       tube.position.set(l.x, 3.44, l.z);
+      let cone: THREE.Mesh | undefined;
       if (theme !== 'amusement_park') {
         this.worldGroup.add(tube);
+        if (!l.broken && volConeGeo && volConeAlpha && li % volStride === 0) {
+          const coneMat = new THREE.MeshBasicMaterial({
+            color: bulbColor,
+            alphaMap: volConeAlpha,
+            transparent: true,
+            opacity: isEmergencyRed ? 0.09 : 0.065,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          cone = new THREE.Mesh(volConeGeo, coneMat);
+          cone.position.set(l.x, 1.85, l.z);
+          this.worldGroup.add(cone);
+        }
       }
       this.ceilingLights.push({
         x: l.x,
         z: l.z,
         color: bulbColor,
         mesh: tube,
+        cone,
         flickering: l.flickering,
         broken: l.broken,
       });
@@ -1684,10 +1741,14 @@ export class HorrorScene {
     this.ceilingFans = env.fans;
     this.parkAnims = env.parkAnims;
 
-    // 3 Mystery Horror Supply Chests (weathered oak + brass trim + animated lid!)
+    // 3 Mystery Horror Supply Chests (weathered oak + hard-surface riveted iron & brass trim + animated lid!)
     const chestWoodMat = new THREE.MeshStandardMaterial({ color: 0x4a2e1a, roughness: 0.88 });
-    const chestIronMat = new THREE.MeshStandardMaterial({ color: 0x3b3d42, metalness: 0.72, roughness: 0.35 });
-    const chestGoldMat = new THREE.MeshStandardMaterial({ color: 0xd4a345, metalness: 0.8, roughness: 0.3 });
+    const chestIronMat = enhanceHardSurfaceMaterial(
+      new THREE.MeshStandardMaterial({ color: 0x3b3d42, metalness: 0.8, roughness: 0.32 })
+    );
+    const chestGoldMat = enhanceHardSurfaceMaterial(
+      new THREE.MeshStandardMaterial({ color: 0xd4a345, metalness: 0.86, roughness: 0.24 })
+    );
     for (const ch of this.map.chests) {
       const cg = new THREE.Group();
       cg.position.set(ch.x, 0, ch.z);
@@ -2126,6 +2187,26 @@ export class HorrorScene {
       return legPivot;
     };
     g.add(buildLeg(-1), buildLeg(1));
+
+    // Grounded soft radial contact shadow beneath the Entity's gown
+    const entShadowCanvas = document.createElement('canvas');
+    entShadowCanvas.width = 64;
+    entShadowCanvas.height = 64;
+    const esCtx = entShadowCanvas.getContext('2d')!;
+    const esGrad = esCtx.createRadialGradient(32, 32, 6, 32, 32, 30);
+    esGrad.addColorStop(0, 'rgba(0,0,0,0.82)');
+    esGrad.addColorStop(0.55, 'rgba(0,0,0,0.38)');
+    esGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    esCtx.fillStyle = esGrad;
+    esCtx.fillRect(0, 0, 64, 64);
+    const entShadowTex = new THREE.CanvasTexture(entShadowCanvas);
+    const entShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.45, 1.45),
+      new THREE.MeshBasicMaterial({ map: entShadowTex, transparent: true, depthWrite: false })
+    );
+    entShadow.rotation.x = -Math.PI / 2;
+    entShadow.position.y = 0.015;
+    g.add(entShadow);
 
     // Subtle dim blood-tinted under-rim on Desktop ONLY (NEVER washes her wrinkled skin white; skipped on mobile for FPS!)
     if (!this.isMobileGpu) {
@@ -3070,6 +3151,7 @@ export class HorrorScene {
       for (const cl of this.ceilingLights) {
         if (cl.broken || outage) {
           (cl.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x111114);
+          if (cl.cone) cl.cone.visible = false;
         } else {
           const entDx = this.roomState ? cl.x - this.roomState.creature.x : 99;
           const entDz = this.roomState ? cl.z - this.roomState.creature.z : 99;
@@ -3082,6 +3164,7 @@ export class HorrorScene {
               ? 1.95
               : 1.75;
           (cl.mesh.material as THREE.MeshBasicMaterial).color.setHex(flick < 0.5 ? 0x3f3f46 : cl.color);
+          if (cl.cone) cl.cone.visible = flick >= 0.5;
           const dx = cl.x - this.pos.x;
           const dz = cl.z - this.pos.z;
           const d2 = dx * dx + dz * dz;
@@ -4930,6 +5013,7 @@ export class HorrorScene {
     window.removeEventListener('mouseup', this.handleWindowMouseUp);
     this.renderer.domElement.removeEventListener('mousedown', this.handleCanvasMouseDown);
     this.exitPointerLock();
+    this.envIbl.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
