@@ -294,30 +294,63 @@ class SoundEngine {
     }
 
     if (this.musicMode === 'gameplay') {
+      // Subtle ambient haunted hallway air-swell on quiet beats (clean low-passed brown-pink noise)
+      if (this.noiseBuffer && Math.random() < 0.38) {
+        const now = this.ctx.currentTime;
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(220 + this.proximityTension * 160, now);
+        bp.Q.value = 1.4;
+        const g = this.ctx.createGain();
+        this.applyCleanEnvelope(g.gain, now, 0.024 + this.proximityTension * 0.028, 0.55, 1.85);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(this.musicGain);
+        src.start(now, Math.random() * 0.4, 1.92);
+        this.bindCleanup(src, [bp, g]);
+      }
+
       if (this.chaseIntensity < 0.2 && this.proximityTension < 0.15) {
-        if (this.currentTheme === 'amusement_park' && Math.random() < 0.45) {
+        // Atmospheric suspense underscore: deep minor drone + eerie distant dissonant glass chimes
+        const root = this.currentTheme === 'cemetery' ? 73.42 : this.currentTheme === 'church' ? 87.31 : 82.41;
+        this.playDroneTone(root, 2.4, 0.052, 'sine', 210);
+        if (Math.random() < 0.5) {
+          this.playDroneTone(root * 1.414, 2.2, 0.022, 'sine', 290); // Haunted tritone undertone
+        }
+        if (this.currentTheme === 'amusement_park' && Math.random() < 0.5) {
           const carnivalNotes = [523.25, 493.88, 440.0, 392.0, 349.23, 329.63];
           const note = carnivalNotes[Math.floor(Math.random() * carnivalNotes.length)];
-          this.playDroneTone(note, 1.2, 0.028, 'sine', 1500);
-        } else if (Math.random() < 0.4) {
-          this.playDroneTone(82.41, 2.8, 0.04, 'sine', 180);
+          this.playDroneTone(note, 1.35, 0.032, 'sine', 1500);
+        } else if (Math.random() < 0.42) {
+          const suspenseChimes = [311.13, 329.63, 466.16, 493.88, 622.25];
+          const note = suspenseChimes[Math.floor(Math.random() * suspenseChimes.length)];
+          this.playDroneTone(note, 1.65, 0.024, 'sine', 1150);
         }
         return;
       }
 
       if (this.chaseIntensity < 0.5) {
-        const subVol = 0.04 + this.proximityTension * 0.085;
-        this.playDroneTone(92.5, 1.8, subVol, 'sine', 200);
-        if (this.proximityTension > 0.25) {
-          const stringVol = 0.016 + this.proximityTension * 0.03;
-          this.playDroneTone(523.25, 1.7, stringVol, 'sine', 1400);
-          this.playDroneTone(554.37, 1.7, stringVol * 0.65, 'sine', 1300);
+        // Rising Entity Proximity Suspense: warm bass swell + creeping minor-second horror strings
+        const subVol = 0.055 + this.proximityTension * 0.095;
+        this.playDroneTone(87.31, 1.75, subVol, 'sine', 220);
+        this.playDroneTone(123.47, 1.7, subVol * 0.52, 'triangle', 340);
+        if (this.proximityTension > 0.22) {
+          const stringVol = 0.02 + this.proximityTension * 0.036;
+          this.playDroneTone(523.25, 1.65, stringVol, 'sine', 1450);
+          this.playDroneTone(554.37, 1.65, stringVol * 0.72, 'sine', 1350);
+          if (this.proximityTension > 0.48) {
+            this.playDroneTone(740.0, 1.5, stringVol * 0.42, 'sine', 1650);
+          }
         }
       } else {
-        // Intense Chase Music: clean bass pressure + tense minor-second horror strings
-        this.playDroneTone(92.5, 1.5, 0.12, 'sine', 200);
-        this.playDroneTone(440.0, 1.4, 0.048, 'sine', 1500);
-        this.playDroneTone(466.16, 1.4, 0.042, 'triangle', 1200);
+        // Intense Chase Suspense: pulsing double-time bass pressure + tense minor-second horror strings
+        this.playDroneTone(92.5, 1.45, 0.13, 'sine', 220);
+        this.playDroneTone(130.81, 0.72, 0.068, 'triangle', 360);
+        this.playDroneTone(440.0, 1.38, 0.052, 'sine', 1550);
+        this.playDroneTone(466.16, 1.38, 0.046, 'triangle', 1250);
+        this.playDroneTone(622.25, 1.25, 0.028, 'sine', 1600);
       }
     }
   }
@@ -1105,6 +1138,159 @@ class SoundEngine {
         this.bindCleanup(osc, [lp, g]);
       });
     }
+  }
+
+  /** Eerie, haunting clean distant baby cry with vocal vibrato & hallway echo (ZERO static!) */
+  public playBabyCry(x?: number, z?: number): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination(x, z, 3.2);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(3.0);
+
+    // Three plaintive sobbing wails ("waaaah... waaah... whimper...")
+    const cries = [
+      { t: 0.0, fStart: 540, fPeak: 790, fEnd: 465, d: 0.68, vol: 0.115 },
+      { t: 0.86, fStart: 575, fPeak: 845, fEnd: 440, d: 0.78, vol: 0.125 },
+      { t: 1.82, fStart: 510, fPeak: 660, fEnd: 385, d: 0.56, vol: 0.088 },
+    ];
+
+    const taps = [
+      { delay: 0, gainScale: 1.0, cutoff: 1950 },
+      { delay: 0.34, gainScale: 0.34, cutoff: 1280 },
+    ];
+
+    for (const tap of taps) {
+      for (const c of cries) {
+        const start = now + c.t + tap.delay;
+        const osc = this.ctx.createOscillator();
+        const harmonic = this.ctx.createOscillator();
+        const vib = this.ctx.createOscillator();
+        const vibGain = this.ctx.createGain();
+        const formant = this.ctx.createBiquadFilter();
+        const lp = this.ctx.createBiquadFilter();
+        const g = this.ctx.createGain();
+        const hg = this.ctx.createGain();
+
+        // Fundamental vocal cry pitch contour (rises on inhale-wail, droops plaintively)
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(c.fStart, start);
+        osc.frequency.exponentialRampToValueAtTime(c.fPeak, start + c.d * 0.24);
+        osc.frequency.exponentialRampToValueAtTime(c.fEnd, start + c.d);
+
+        // Soft nasal vocal formant overtone
+        harmonic.type = 'triangle';
+        harmonic.frequency.setValueAtTime(c.fStart * 1.98, start);
+        harmonic.frequency.exponentialRampToValueAtTime(c.fPeak * 1.98, start + c.d * 0.24);
+        harmonic.frequency.exponentialRampToValueAtTime(c.fEnd * 1.98, start + c.d);
+
+        // Subtle crying tremolo/vibrato (~5.6Hz)
+        vib.type = 'sine';
+        vib.frequency.setValueAtTime(5.6, start);
+        vibGain.gain.setValueAtTime(16, start);
+        vib.connect(vibGain);
+        vibGain.connect(osc.frequency);
+        vibGain.connect(harmonic.frequency);
+
+        formant.type = 'peaking';
+        formant.frequency.setValueAtTime(1180, start);
+        formant.Q.value = 2.2;
+        formant.gain.value = 4.5;
+
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(tap.cutoff, start);
+        lp.Q.value = 0.707;
+
+        hg.gain.setValueAtTime(0.28, start);
+        this.applyCleanEnvelope(g.gain, start, c.vol * tap.gainScale, 0.085, c.d);
+
+        osc.connect(formant);
+        harmonic.connect(hg);
+        hg.connect(formant);
+        formant.connect(lp);
+        lp.connect(g);
+        g.connect(dest);
+
+        osc.start(start);
+        harmonic.start(start);
+        vib.start(start);
+        const stopAt = start + c.d + 0.05;
+        osc.stop(stopAt);
+        harmonic.stop(stopAt);
+        vib.stop(stopAt);
+        this.bindCleanup(osc, [harmonic, vib, vibGain, formant, lp, g, hg]);
+      }
+    }
+  }
+
+  /** Clean high-voltage Shrine electric shock arc + 2s crackle hum (ZERO speaker clipping!) */
+  public playElectricShock(x?: number, z?: number): void {
+    this.init();
+    if (!this.ctx) return;
+    const dest = this.createDestination(x, z, 2.2);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    this.trackVoice(2.0);
+
+    // 1. High-voltage 120Hz + 240Hz alternating electric hum pulsing over ~1.8s
+    [120, 240].forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.linearRampToValueAtTime(freq * 0.92, now + 1.75);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(920, now);
+      this.applyCleanEnvelope(g.gain, now, idx === 0 ? 0.14 : 0.085, 0.02, 1.8);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 1.88);
+      this.bindCleanup(osc, [lp, g]);
+    });
+
+    // 2. Crisp arcing plasma snaps (5 rapid clean filtered bursts — no harsh white-noise hiss!)
+    const snapOffsets = [0.0, 0.14, 0.36, 0.72, 1.18];
+    snapOffsets.forEach((off, idx) => {
+      if (!this.ctx) return;
+      const t = now + off;
+      const dur = idx === 0 ? 0.24 : 0.15;
+      const zap = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      zap.type = 'triangle';
+      zap.frequency.setValueAtTime(1650 - idx * 140, t);
+      zap.frequency.exponentialRampToValueAtTime(280, t + dur);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(3400, t);
+      this.applyCleanEnvelope(g.gain, t, idx === 0 ? 0.18 : 0.11, 0.008, dur);
+      zap.connect(lp);
+      lp.connect(g);
+      g.connect(dest);
+      zap.start(t);
+      zap.stop(t + dur + 0.04);
+      this.bindCleanup(zap, [lp, g]);
+
+      if (this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(2400 - idx * 180, t);
+        bp.Q.value = 2.4;
+        const ng = this.ctx.createGain();
+        this.applyCleanEnvelope(ng.gain, t, idx === 0 ? 0.16 : 0.1, 0.008, dur * 0.85);
+        src.connect(bp);
+        bp.connect(ng);
+        ng.connect(dest);
+        src.start(t, 0.12 + idx * 0.18, dur + 0.03);
+        this.bindCleanup(src, [bp, ng]);
+      }
+    });
   }
 
   public playJumpscare(): void {

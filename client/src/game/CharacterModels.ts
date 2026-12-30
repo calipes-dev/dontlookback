@@ -30,6 +30,8 @@ export interface SurvivorAnimParams {
   flashlightOn: boolean;
   speedBoosted: boolean;
   hitBoosted?: boolean; // post-1st-bonk adrenaline escape burst!
+  chaseIntensity?: number; // 0..1 Entity chase proximity -> glowing beating pink-red chest heart!
+  isElectrocuted?: boolean; // failed Shrine skill check -> 2s electric shock convulsion!
   time: number;
 }
 
@@ -339,6 +341,61 @@ export function buildRoleSurvivorRig(role: SurvivorRole, isMobile = false): THRE
   });
 
   torsoGroup.add(chest, collar, lapelL, lapelR, belt, buckle, bucklePin);
+
+  // ---- GLOWING PINK-RED BEATING CHEST HEART (Identity V-style terror indicator when chased by the Entity!) ----
+  const chestHeart = new THREE.Group();
+  chestHeart.name = 'chestHeart';
+  chestHeart.position.set(0, 0.34, -0.02);
+  chestHeart.visible = false;
+
+  const heartShape = new THREE.Shape();
+  heartShape.moveTo(0, -0.088);
+  heartShape.bezierCurveTo(-0.07, -0.042, -0.115, 0.028, -0.082, 0.078);
+  heartShape.bezierCurveTo(-0.052, 0.116, -0.006, 0.092, 0, 0.056);
+  heartShape.bezierCurveTo(0.006, 0.092, 0.052, 0.116, 0.082, 0.078);
+  heartShape.bezierCurveTo(0.115, 0.028, 0.07, -0.042, 0, -0.088);
+
+  const heartGeo = new THREE.ExtrudeGeometry(heartShape, {
+    depth: 0.038,
+    bevelEnabled: true,
+    bevelSegments: 2,
+    steps: 1,
+    bevelSize: 0.014,
+    bevelThickness: 0.014,
+  });
+  heartGeo.center();
+
+  const heartCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xff2666, // Vivid pink-red core
+    transparent: true,
+    opacity: 0.88,
+    depthTest: false,
+    depthWrite: false,
+    fog: false,
+  });
+  const heartCore = new THREE.Mesh(heartGeo, heartCoreMat);
+  heartCore.name = 'chestHeartCore';
+  heartCore.renderOrder = 15;
+
+  const heartHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xff6296, // Soft rosy-pink expanding glow aura
+    transparent: true,
+    opacity: 0.44,
+    blending: THREE.AdditiveBlending,
+    depthTest: false,
+    depthWrite: false,
+    fog: false,
+  });
+  const heartHalo = new THREE.Mesh(heartGeo, heartHaloMat);
+  heartHalo.name = 'chestHeartHalo';
+  heartHalo.scale.setScalar(1.38);
+  heartHalo.renderOrder = 14;
+
+  chestHeart.add(heartHalo, heartCore);
+  chestHeart.userData.coreMat = heartCoreMat;
+  chestHeart.userData.haloMat = heartHaloMat;
+  chestHeart.userData.halo = heartHalo;
+  torsoGroup.add(chestHeart);
 
   // Rounded pelvis/hips
   const hips = new THREE.Mesh(new THREE.SphereGeometry(0.175, 14, 10), pantsMat);
@@ -837,6 +894,7 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
         downedRing?: THREE.Object3D;
         speedAura?: THREE.Object3D;
         starCrown?: THREE.Object3D;
+        chestHeart?: THREE.Object3D;
       }
     | undefined;
   if (!j) {
@@ -858,6 +916,7 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
       downedRing: rig.getObjectByName('downedRing'),
       speedAura: rig.getObjectByName('speedAura'),
       starCrown: rig.getObjectByName('starCrown'),
+      chestHeart: rig.getObjectByName('chestHeart'),
     };
     rig.userData.joints = j;
   }
@@ -880,9 +939,40 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     downedRing,
     speedAura,
     starCrown,
+    chestHeart,
   } = j;
 
   if (!body || !torso) return;
+
+  // ---- PINK-RED ENLARGING BEATING CHEST HEART WHEN CHASED BY ENTITY ----
+  if (chestHeart) {
+    const chase = Math.max(0, Math.min(1, p.chaseIntensity ?? 0));
+    const showHeart = chase > 0.05 && !p.isDowned && !p.isChaired;
+    chestHeart.visible = showHeart;
+    if (showHeart) {
+      // Realistic lub-dub double heartbeat accelerating smoothly with chase intensity (1.55Hz -> 3.05Hz)
+      const beatRate = 1.55 + chase * 1.5;
+      const cycle = (p.time * beatRate) % 1;
+      const lub = Math.exp(-Math.pow((cycle - 0.14) / 0.075, 2));
+      const dub = 0.72 * Math.exp(-Math.pow((cycle - 0.34) / 0.085, 2));
+      const beat = Math.min(1, lub + dub);
+      const baseScale = 0.85 + chase * 0.42;
+      const s = baseScale + beat * (0.42 + chase * 0.34);
+      chestHeart.scale.set(s, s, s * 0.92);
+
+      const coreMat = chestHeart.userData.coreMat as THREE.MeshBasicMaterial | undefined;
+      const haloMat = chestHeart.userData.haloMat as THREE.MeshBasicMaterial | undefined;
+      const halo = chestHeart.userData.halo as THREE.Mesh | undefined;
+      if (coreMat) {
+        coreMat.opacity = 0.62 + chase * 0.25 + beat * 0.13;
+      }
+      if (haloMat && halo) {
+        haloMat.opacity = 0.22 + chase * 0.22 + beat * 0.36;
+        const hs = 1.28 + beat * 0.52;
+        halo.scale.setScalar(hs);
+      }
+    }
+  }
 
   if (starCrown) {
     const showStars = Boolean(p.isDazed || p.isDowned);
@@ -1170,7 +1260,24 @@ export function animateSurvivorRig(rig: THREE.Group, p: SurvivorAnimParams, dt: 
     }
   }
 
-  const k = 12;
+  // Electric shock convulsion tremor while electrocuted by a failed Shrine trigger wheel!
+  if (p.isElectrocuted && !p.isDowned && !p.isChaired) {
+    const buzzA = Math.sin(p.time * 54);
+    const buzzB = Math.cos(p.time * 67);
+    torsoPitch += -0.14 + buzzA * 0.14;
+    torsoRoll += buzzB * 0.18;
+    torsoYaw += buzzA * 0.16;
+    headPitchOverride = -0.22 + buzzB * 0.16;
+    headYawOverride = buzzA * 0.24;
+    armLPitch = 1.45 + buzzA * 0.35;
+    armLRoll = -0.45 + buzzB * 0.22;
+    forearmLPitch = 0.85;
+    armRPitch = 1.45 - buzzA * 0.35;
+    armRRoll = 0.45 - buzzB * 0.22;
+    forearmRPitch = 0.85;
+  }
+
+  const k = p.isElectrocuted ? 26 : 12;
   body.position.y = damp(body.position.y, bodyY, k, dt);
   body.rotation.x = damp(body.rotation.x, bodyPitch, k, dt);
   body.rotation.z = damp(body.rotation.z, bodyRoll, k, dt);

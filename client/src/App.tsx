@@ -568,6 +568,9 @@ export const App: React.FC = () => {
           case 'baby_laugh':
             soundEngine.playBabyLaugh(evt.x, evt.z);
             break;
+          case 'baby_cry':
+            soundEngine.playBabyCry(evt.x, evt.z);
+            break;
           case 'thunder':
             soundEngine.playThunder();
             sceneRef.current?.triggerLightning();
@@ -580,8 +583,12 @@ export const App: React.FC = () => {
           case 'skill_check_great':
             soundEngine.playSkillCheck('great');
             break;
+          case 'electric_shock':
           case 'skill_check_miss':
-            soundEngine.playSkillCheck('miss');
+            soundEngine.playElectricShock(evt.x, evt.z);
+            if (evt.x !== undefined && evt.z !== undefined && evt.playerId) {
+              sceneRef.current?.triggerElectricShock(evt.x, evt.z, evt.playerId);
+            }
             break;
           case 'flashlight_blind':
             soundEngine.playFlashlightBlind();
@@ -927,8 +934,8 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Main Menu */}
-      {!isPlaying && !isEnded && !showMultiplayer && (
+      {/* Main Menu (hidden cleanly when dedicated full-screen pages are open) */}
+      {!isPlaying && !isEnded && !showMultiplayer && !showSettings && !showLeaderboard && (
         <MainMenu
           playerName={playerName}
           onlineCount={onlineCount}

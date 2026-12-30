@@ -1048,9 +1048,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     } else if (sc.angle >= sc.zoneStart && sc.angle <= sc.zoneStart + sc.zoneSize) {
       outcome = 'good';
     }
-    soundEngine.playSkillCheck(outcome);
+    if (outcome !== 'miss') {
+      soundEngine.playSkillCheck(outcome);
+    }
     onSkillCheck?.(outcome);
-    if (alsoStopDecoding && holdingInteractRef.current) {
+    if ((alsoStopDecoding || outcome === 'miss') && holdingInteractRef.current) {
       holdingInteractRef.current = false;
       setHoldingInteractUi(false);
       onInteractStop?.();
@@ -1103,8 +1105,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       if (nextAngle >= 360) {
         skillCheckRef.current = null;
         setSkillCheck(null);
-        soundEngine.playSkillCheck('miss');
         onSkillCheck?.('miss');
+        if (holdingInteractRef.current) {
+          holdingInteractRef.current = false;
+          setHoldingInteractUi(false);
+          onInteractStop?.();
+        }
         return;
       }
       const updated = { ...cur, angle: nextAngle };
@@ -1377,6 +1383,43 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               'radial-gradient(circle, transparent 54%, rgba(251, 191, 36, 0.22) 82%, rgba(239, 68, 68, 0.42) 100%)',
           }}
         />
+      )}
+
+      {/* Active Entity Chase Suspense Pink-Red Heartbeat Vignette */}
+      {local &&
+        local.status === 'alive' &&
+        !local.isHiding &&
+        room.creature.behavior === 'chase' &&
+        room.creature.stunTimer <= 0 &&
+        (room.creature.targetPlayerId === local.id ||
+          Math.hypot(room.creature.x - local.x, room.creature.z - local.z) < 12.5) && (
+          <div
+            className="fixed inset-0 z-10 pointer-events-none animate-pulse"
+            style={{
+              background:
+                'radial-gradient(circle, transparent 58%, rgba(255, 38, 102, 0.14) 84%, rgba(190, 18, 60, 0.34) 100%)',
+            }}
+          />
+        )}
+
+      {/* Failed Trigger Wheel Electrocution Shock Edge Glow & 2s Decode Lockout Banner */}
+      {local && local.status === 'alive' && (local.shockTimer ?? 0) > 0 && (
+        <>
+          <div
+            className="fixed inset-0 z-20 pointer-events-none animate-pulse"
+            style={{
+              background:
+                'radial-gradient(circle, transparent 52%, rgba(56, 189, 248, 0.24) 82%, rgba(14, 165, 233, 0.54) 100%)',
+              boxShadow: 'inset 0 0 42px rgba(125, 211, 252, 0.65)',
+            }}
+          />
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-950/90 border border-cyan-400/70 text-cyan-100 shadow-[0_0_24px_rgba(56,189,248,0.55)]">
+            <Zap className="w-4 h-4 text-cyan-300 animate-bounce shrink-0" />
+            <span className="text-xs sm:text-sm font-black uppercase tracking-wider whitespace-nowrap">
+              ELECTROCUTED! Cannot decode ({local.shockTimer.toFixed(1)}s)
+            </span>
+          </div>
+        </>
       )}
 
       {/* 5-SECOND MATCH START COUNTDOWN: Clean pure white numbers 5 -> 1 ONLY (no card, no tips!) */}

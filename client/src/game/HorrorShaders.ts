@@ -8,12 +8,22 @@ import * as THREE from 'three';
 export interface HorrorShaderUniforms {
   uTime: { value: number };
   uChase: { value: number };
+  uWaterCamPos: { value: THREE.Vector3 };
+  uReflPos: { value: THREE.Vector4[] };
+  uReflColor: { value: THREE.Vector3[] };
 }
 
 /** Shared global shader uniforms updated once per frame in HorrorScene */
 export const horrorShaderUniforms: HorrorShaderUniforms = {
   uTime: { value: 0 },
   uChase: { value: 0 },
+  uWaterCamPos: { value: new THREE.Vector3() },
+  uReflPos: {
+    value: Array.from({ length: 5 }, () => new THREE.Vector4(0, -99, 0, 0)),
+  },
+  uReflColor: {
+    value: Array.from({ length: 5 }, () => new THREE.Vector3(0.4, 0.5, 0.6)),
+  },
 };
 
 /**
@@ -284,6 +294,11 @@ export function enhanceWetSurfaceMaterial(
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = horrorShaderUniforms.uTime;
     shader.uniforms.uChase = horrorShaderUniforms.uChase;
+    if (isWater) {
+      shader.uniforms.uWaterCamPos = horrorShaderUniforms.uWaterCamPos;
+      shader.uniforms.uReflPos = horrorShaderUniforms.uReflPos;
+      shader.uniforms.uReflColor = horrorShaderUniforms.uReflColor;
+    }
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -308,34 +323,34 @@ export function enhanceWetSurfaceMaterial(
         `#include <common>
         uniform float uTime;
         uniform float uChase;
+        ${
+          isWater
+            ? `
+        uniform vec3 uWaterCamPos;
+        uniform vec4 uReflPos[5];
+        uniform vec3 uReflColor[5];`
+            : ''
+        }
         varying vec3 vWetWorldPos;
         ${AAA_COLOR_SHADE_FN}
-        float wetHash(vec2 p) {
-          p = fract(p * vec2(234.34, 435.345));
-          p += dot(p, p + 34.23);
-          return fract(p.x * p.y);
-        }
-        float wetRipple(vec2 wp, float t) {
-          vec2 cell = floor(wp * 0.72);
-          vec2 f = fract(wp * 0.72) - 0.5;
-          float h = wetHash(cell);
-          float phase = fract(t * 0.42 + h);
-          float d = length(f - (vec2(h, fract(h * 17.3)) - 0.5) * 0.35);
-          float ring = sin((d - phase * 0.55) * 44.0) * exp(-d * 9.0) * (1.0 - phase);
-          return ring;
+        float wetWave(vec2 wp, float t) {
+          // Gentle organic standing-water fluid swell (zero circles or rings!)
+          float w1 = sin(wp.x * 3.1 + wp.y * 1.9 + t * 1.15);
+          float w2 = cos(wp.x * 2.2 - wp.y * 3.6 - t * 0.92);
+          return (w1 * 0.55 + w2 * 0.45) * 0.5 + 0.5;
         }`
       )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-        float rip = ${isWater ? 'wetRipple(vWetWorldPos.xz, uTime) + wetRipple(vWetWorldPos.xz + 2.3, uTime * 1.17) * 0.65' : isBlood ? 'wetRipple(vWetWorldPos.xz * 1.4, uTime * 0.55) * 0.35' : '0.0'};
+        float waveS = wetWave(vWetWorldPos.xz, uTime);
         float mudGrain = sin(vWetWorldPos.x * 19.0) * cos(vWetWorldPos.z * 21.0) * 0.5 + 0.5;
-        // Physically darkened wet albedo with subtle ripple specular shimmer
+        // Physically darkened wet albedo (circle-free glassy water!)
         ${
           isWater
-            ? `diffuseColor.rgb = mix(diffuseColor.rgb * 0.68, vec3(0.28, 0.42, 0.54), clamp(rip * 0.38, 0.0, 0.45));`
+            ? `diffuseColor.rgb = mix(diffuseColor.rgb * 0.56, vec3(0.14, 0.24, 0.34), waveS * 0.22);`
             : isBlood
-            ? `diffuseColor.rgb = mix(diffuseColor.rgb * 0.64, vec3(0.45, 0.03, 0.04), clamp(rip * 0.25 + 0.12, 0.0, 0.5));`
+            ? `diffuseColor.rgb = mix(diffuseColor.rgb * 0.64, vec3(0.45, 0.03, 0.04), clamp(waveS * 0.18 + 0.14, 0.0, 0.5));`
             : `diffuseColor.rgb *= mix(0.62, 0.86, mudGrain);`
         }`
       )
@@ -345,7 +360,7 @@ export function enhanceWetSurfaceMaterial(
         float wetVar = sin(vWetWorldPos.x * 4.5 + vWetWorldPos.z * 3.8) * 0.5 + 0.5;
         ${
           isWater
-            ? `roughnessFactor = clamp(0.04 + abs(sin(vWetWorldPos.x * 14.0 + uTime * 2.2)) * 0.05, 0.03, 0.12);`
+            ? `roughnessFactor = clamp(0.03 + wetWave(vWetWorldPos.xz * 1.4, uTime) * 0.04, 0.02, 0.09);`
             : isBlood
             ? `roughnessFactor = mix(0.07, 0.20, wetVar);`
             : `roughnessFactor = mix(0.18, 0.42, wetVar);`
@@ -353,22 +368,88 @@ export function enhanceWetSurfaceMaterial(
       )
       .replace(
         '#include <opaque_fragment>',
-        `// Grazing-angle Fresnel wet clearcoat sheen + AAA split-tone polish
+        `// Grazing-angle Fresnel wet clearcoat sheen + nearby character water reflection + AAA split-tone polish
         vec3 wetViewDir = normalize(vViewPosition);
-        float wetFresnel = pow(1.0 - clamp(abs(dot(normal, wetViewDir)), 0.0, 1.0), 3.0);
+        float wetFresnel = pow(1.0 - clamp(abs(dot(normal, wetViewDir)), 0.0, 1.0), 2.6);
         vec3 wetTint = ${
           isWater
-            ? 'vec3(0.26, 0.40, 0.54)'
+            ? 'vec3(0.24, 0.38, 0.52)'
             : isBlood
             ? 'vec3(0.36, 0.04, 0.05)'
             : 'vec3(0.16, 0.12, 0.09)'
         };
-        outgoingLight += wetTint * wetFresnel * ${isWater ? '0.58' : isBlood ? '0.42' : '0.26'};
+        outgoingLight += wetTint * wetFresnel * ${isWater ? '0.62' : isBlood ? '0.42' : '0.26'};
+        ${
+          isWater
+            ? `
+        // Real-time glassy mirror reflection of nearby Survivors & the Entity when looking near the water!
+        vec3 toFrag = vWetWorldPos - uWaterCamPos;
+        float camDist = length(toFrag);
+        if (camDist < 13.0) {
+          float nearFade = smoothstep(13.0, 2.4, camDist);
+          float wx = sin(vWetWorldPos.x * 5.2 + uTime * 1.5) * 0.018;
+          float wz = cos(vWetWorldPos.z * 4.8 - uTime * 1.3) * 0.018;
+          vec3 waterN = normalize(vec3(wx, 1.0, wz));
+          vec3 reflRay = reflect(toFrag / max(0.001, camDist), waterN);
+          float rXZLen = length(reflRay.xz);
+          if (reflRay.y > 0.03 && rXZLen > 0.02) {
+            vec2 rDir = reflRay.xz / rXZLen;
+            float slope = reflRay.y / rXZLen;
+            vec3 reflAccum = vec3(0.0);
+            float reflAlpha = 0.0;
+            for (int ri = 0; ri < 5; ri++) {
+              vec4 rp = uReflPos[ri];
+              if (rp.w > 0.5) {
+                vec2 toC = rp.xz - vWetWorldPos.xz;
+                float tAlong = dot(toC, rDir);
+                if (tAlong > 0.04 && tAlong < 8.0) {
+                  float wobble = sin(vWetWorldPos.x * 6.5 + vWetWorldPos.z * 6.0 + uTime * 2.1) * 0.02;
+                  float lat = abs(toC.x * rDir.y - toC.y * rDir.x) + wobble;
+                  float h = slope * tAlong - rp.y;
+                  float proxFade = smoothstep(8.0, 0.6, tAlong);
+                  if (rp.w < 1.5) {
+                    // Survivor reflection: legs, colored coat torso, pale head & warm flashlight glow
+                    float legMask = smoothstep(0.11, 0.04, abs(lat - 0.088)) * smoothstep(0.0, 0.08, h) * (1.0 - smoothstep(0.72, 0.80, h));
+                    float coatW = mix(0.24, 0.19, smoothstep(0.72, 1.36, h));
+                    float torsoMask = (1.0 - smoothstep(coatW - 0.04, coatW + 0.04, lat)) * smoothstep(0.68, 0.78, h) * (1.0 - smoothstep(1.34, 1.44, h));
+                    float headMask = (1.0 - smoothstep(0.11, 0.16, length(vec2(lat, (h - 1.56) * 0.85)))) * smoothstep(1.36, 1.44, h);
+                    float bodyMask = clamp(max(max(legMask * 0.85, torsoMask), headMask), 0.0, 1.0) * proxFade;
+                    if (bodyMask > 0.01) {
+                      vec3 cCol = uReflColor[ri] * 0.95;
+                      vec3 segCol = mix(uReflColor[ri] * 0.34, cCol, torsoMask);
+                      segCol = mix(segCol, vec3(0.78, 0.66, 0.58), headMask);
+                      reflAccum = mix(reflAccum, segCol, bodyMask);
+                      reflAlpha = max(reflAlpha, bodyMask);
+                    }
+                  } else {
+                    // Entity reflection: tall tattered dark cloak + pale skull + glowing crimson eyes!
+                    float robeW = mix(0.38, 0.24, smoothstep(0.0, 1.85, h));
+                    float robeMask = (1.0 - smoothstep(robeW - 0.05, robeW + 0.05, lat)) * smoothstep(0.0, 0.1, h) * (1.0 - smoothstep(1.78, 1.92, h));
+                    float skullMask = (1.0 - smoothstep(0.14, 0.21, length(vec2(lat, (h - 2.08) * 0.8)))) * smoothstep(1.80, 1.90, h);
+                    float eyeGlow = (1.0 - smoothstep(0.025, 0.06, length(vec2(abs(lat - 0.065), h - 2.10))));
+                    float entMask = clamp(max(robeMask, skullMask), 0.0, 1.0) * proxFade;
+                    if (entMask > 0.01 || eyeGlow > 0.05) {
+                      vec3 eCol = mix(vec3(0.14, 0.11, 0.15), vec3(0.55, 0.50, 0.48), skullMask);
+                      eCol += vec3(1.15, 0.08, 0.10) * eyeGlow * 1.4;
+                      float m = max(entMask, eyeGlow * proxFade);
+                      reflAccum = mix(reflAccum, eCol, m);
+                      reflAlpha = max(reflAlpha, m);
+                    }
+                  }
+                }
+              }
+            }
+            float reflStrength = reflAlpha * nearFade * (0.48 + wetFresnel * 0.46) * smoothstep(0.12, 0.55, diffuseColor.a);
+            outgoingLight = mix(outgoingLight, outgoingLight * 0.45 + reflAccum * 0.92, clamp(reflStrength, 0.0, 0.88));
+          }
+        }`
+            : ''
+        }
         outgoingLight = aaaColorShade(outgoingLight, uChase);
         #include <opaque_fragment>`
       );
   };
-  mat.customProgramCacheKey = () => `dlb_wet_${kind}_v2`;
+  mat.customProgramCacheKey = () => `dlb_wet_${kind}_v3`;
   return mat;
 }
 

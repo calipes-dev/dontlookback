@@ -182,6 +182,7 @@ export interface PlayerState {
   dazedTimer: number; // > 0 spins golden crown of daze stars above head!
   speedBoostTimer: number; // Support [Q] Wind of Grace movement speed boost
   decodeBoostTimer: number; // Decoder [Q] Sacred Focus decode speed boost
+  shockTimer: number; // > 0 when electrocuted by a failed Shrine trigger wheel (2s decode lockout!)
   disconnected?: boolean; // true while player is refreshing / reconnecting
   actionLabel: string | null;
   actionProgress: number; // 0..100

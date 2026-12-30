@@ -1337,7 +1337,7 @@ export function createMudPuddleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Realistic shallow reflective rainwater puddle decal texture */
+/** Realistic smooth reflective standing rainwater puddle decal texture (circle-free!) */
 export function createWaterPuddleTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -1345,29 +1345,22 @@ export function createWaterPuddleTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, 256, 256);
 
-  for (let i = 0; i < 10; i++) {
-    const a = (i / 10) * Math.PI * 2;
-    const cx = 128 + Math.cos(a) * (14 + Math.random() * 30);
-    const cy = 128 + Math.sin(a) * (14 + Math.random() * 30);
-    const r = 36 + Math.random() * 38;
-    const g = ctx.createRadialGradient(cx, cy, 5, cx, cy, r);
-    g.addColorStop(0, 'rgba(38, 62, 82, 0.78)');
-    g.addColorStop(0.65, 'rgba(26, 46, 64, 0.56)');
-    g.addColorStop(1, 'rgba(18, 32, 46, 0)');
+  // Soft overlapping organic fluid lobes -> natural irregular puddle silhouette with glassy center
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + (i % 2) * 0.22;
+    const cx = 128 + Math.cos(a) * (12 + Math.random() * 28);
+    const cy = 128 + Math.sin(a) * (12 + Math.random() * 28);
+    const r = 42 + Math.random() * 40;
+    const g = ctx.createRadialGradient(cx, cy, 8, cx, cy, r);
+    g.addColorStop(0, 'rgba(26, 46, 62, 0.84)');
+    g.addColorStop(0.58, 'rgba(20, 38, 54, 0.68)');
+    g.addColorStop(0.84, 'rgba(16, 30, 44, 0.26)');
+    g.addColorStop(1, 'rgba(14, 24, 36, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
   }
-
-  // Subtle raindrop ripple rings
-  ctx.strokeStyle = 'rgba(165, 205, 235, 0.28)';
-  ctx.lineWidth = 1.4;
-  [18, 34, 52].forEach((rr) => {
-    ctx.beginPath();
-    ctx.arc(128, 128, rr, 0, Math.PI * 2);
-    ctx.stroke();
-  });
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;

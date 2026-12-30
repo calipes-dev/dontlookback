@@ -46,7 +46,8 @@ export type CompactPlayerTuple = [
   number, // 18: flags (run=1, crouch=2, flash=4, hiding=8, disc=16)
   string | null, // 19: hidingSpotId
   number, // 20: statusCode
-  number // 21: score
+  number, // 21: score
+  number // 22: shockTimer
 ];
 
 export type CompactCreatureTuple = [
@@ -127,6 +128,7 @@ export function packCompactTick(
       p.hidingSpotId,
       STATUS_TO_CODE[p.status] ?? 0,
       Math.round(p.score),
+      r1(p.shockTimer ?? 0),
     ];
   });
 
@@ -363,6 +365,7 @@ export function applyCompactTick(
       hidingSpotId: tup[19],
       status: CODE_TO_STATUS[tup[20]] ?? prev.status,
       score: tup[21],
+      shockTimer: tup[22] ?? 0,
     });
   }
 
@@ -538,6 +541,7 @@ export function packCompactTickFast(
       p.hidingSpotId,
       STATUS_TO_CODE[p.status] ?? 0,
       Math.round(p.score),
+      r1(p.shockTimer ?? 0),
     ];
   });
 

@@ -265,6 +265,18 @@ export class HorrorScene {
   private mimicBurstTimer = 0;
   private jumpscareLight: THREE.PointLight | null = null;
   private lastSpectateLabel: string | null = null;
+  private electricShockBolts: {
+    active: boolean;
+    timer: number;
+    midSparkFired: boolean;
+    shrineX: number;
+    shrineZ: number;
+    playerId: string;
+    reseedTimer: number;
+    mainLine: THREE.Line;
+    glowLine: THREE.Line;
+    auraGroup: THREE.Group;
+  }[] = [];
 
   // Local player controller
   private flashlight: THREE.SpotLight;
@@ -410,6 +422,7 @@ export class HorrorScene {
     window.addEventListener('mouseup', this.handleWindowMouseUp);
     this.renderer.domElement.addEventListener('mousedown', this.handleCanvasMouseDown);
 
+    this.initElectricShockPool();
     this.lastFrameTime = performance.now();
     this.loop();
   }
@@ -2709,6 +2722,239 @@ export class HorrorScene {
     this.holyFlashIntensity = 7.5;
   }
 
+  private initElectricShockPool(): void {
+    const segCount = 14;
+    for (let i = 0; i < 2; i++) {
+      const mainGeo = new THREE.BufferGeometry();
+      mainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((segCount + 1) * 3), 3));
+      const mainMat = new THREE.LineBasicMaterial({
+        color: 0xe0faff,
+        transparent: true,
+        opacity: 0.96,
+        fog: false,
+      });
+      const mainLine = new THREE.Line(mainGeo, mainMat);
+      mainLine.visible = false;
+      mainLine.frustumCulled = false;
+
+      const glowGeo = new THREE.BufferGeometry();
+      glowGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((segCount + 1) * 3), 3));
+      const glowMat = new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.8,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+      });
+      const glowLine = new THREE.Line(glowGeo, glowMat);
+      glowLine.visible = false;
+      glowLine.frustumCulled = false;
+
+      const auraGroup = new THREE.Group();
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+      });
+      const ringA = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.022, 6, 18), ringMat);
+      const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.018, 6, 18), ringMat);
+      ringB.rotation.x = Math.PI / 2;
+      const ringC = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.016, 6, 16), ringMat);
+      ringC.rotation.y = Math.PI / 2;
+      auraGroup.add(ringA, ringB, ringC);
+      auraGroup.visible = false;
+
+      this.scene.add(mainLine, glowLine, auraGroup);
+      this.electricShockBolts.push({
+        active: false,
+        timer: 0,
+        midSparkFired: false,
+        shrineX: 0,
+        shrineZ: 0,
+        playerId: '',
+        reseedTimer: 0,
+        mainLine,
+        glowLine,
+        auraGroup,
+      });
+    }
+  }
+
+  /** Animates a jagged high-voltage 3D lightning bolt from the Shrine/Gate to an electrocuted survivor for 2.0s! */
+  public triggerElectricShock(shrineX: number, shrineZ: number, playerId: string): void {
+    const slot =
+      this.electricShockBolts.find((b) => b.active && b.playerId === playerId) ||
+      this.electricShockBolts.find((b) => !b.active) ||
+      this.electricShockBolts[0];
+    if (!slot) return;
+
+    slot.active = true;
+    slot.timer = 2.0;
+    slot.midSparkFired = false;
+    slot.shrineX = shrineX;
+    slot.shrineZ = shrineZ;
+    slot.playerId = playerId;
+    slot.reseedTimer = 0;
+    slot.mainLine.visible = true;
+    slot.glowLine.visible = true;
+    slot.auraGroup.visible = true;
+
+    const targetPos = this.resolveShockTargetPos(playerId, shrineX, shrineZ);
+    this.spawnFractureBurst('spark_burst', shrineX, 2.0, shrineZ);
+    this.spawnFractureBurst('spark_burst', targetPos.x, 1.15, targetPos.z);
+
+    if (playerId === this.localId) {
+      this.hitShakeTimer = Math.max(this.hitShakeTimer, 0.45);
+      if (this.holyLightFlash) {
+        this.holyLightFlash.color.setHex(0x38bdf8);
+        this.holyFlashIntensity = Math.max(this.holyFlashIntensity, 5.2);
+      }
+    }
+  }
+
+  private resolveShockTargetPos(playerId: string, fallbackX: number, fallbackZ: number): { x: number; z: number } {
+    if (playerId === this.localId) {
+      return { x: this.pos.x, z: this.pos.z };
+    }
+    const entry = this.playerMeshes.get(playerId);
+    if (entry) {
+      return { x: entry.group.position.x, z: entry.group.position.z };
+    }
+    const p = this.roomState?.players.find((pl) => pl.id === playerId);
+    if (p) {
+      return { x: p.x, z: p.z };
+    }
+    return { x: fallbackX, z: fallbackZ };
+  }
+
+  private updateElectricShockBolts(dt: number, t: number): void {
+    for (const b of this.electricShockBolts) {
+      if (!b.active) continue;
+      b.timer -= dt;
+      if (b.timer <= 0) {
+        b.active = false;
+        b.mainLine.visible = false;
+        b.glowLine.visible = false;
+        b.auraGroup.visible = false;
+        continue;
+      }
+
+      const tgt = this.resolveShockTargetPos(b.playerId, b.shrineX, b.shrineZ);
+      // Secondary mid-shock spark burst around 1.0s
+      if (!b.midSparkFired && b.timer <= 1.05) {
+        b.midSparkFired = true;
+        this.spawnFractureBurst('spark_burst', tgt.x, 1.15, tgt.z);
+      }
+
+      // Update crackling electric hoops around the electrocuted survivor
+      b.auraGroup.position.set(tgt.x, 1.08 + Math.sin(t * 42) * 0.05, tgt.z);
+      b.auraGroup.rotation.y += dt * 13.5;
+      b.auraGroup.rotation.x += dt * 8.2;
+      const flick = 0.72 + Math.sin(t * 68) * 0.28;
+      const fade = Math.min(1, b.timer * 1.4);
+      b.auraGroup.scale.setScalar((0.86 + Math.sin(t * 52) * 0.14) * fade);
+
+      // Reseed jagged lightning midpoint vertices at ~24Hz for authentic arcing voltage!
+      b.reseedTimer -= dt;
+      if (b.reseedTimer <= 0) {
+        b.reseedTimer = 0.04;
+        const sx = b.shrineX;
+        const sy = 2.02;
+        const sz = b.shrineZ;
+        const ex = tgt.x;
+        const ey = 1.12;
+        const ez = tgt.z;
+
+        const updateLine = (line: THREE.Line, jitter: number) => {
+          const attr = line.geometry.getAttribute('position') as THREE.BufferAttribute;
+          const segs = attr.count - 1;
+          for (let i = 0; i <= segs; i++) {
+            const u = i / segs;
+            const env = Math.sin(u * Math.PI); // 0 at endpoints, peak in middle
+            const bx = sx + (ex - sx) * u + (Math.random() - 0.5) * jitter * env;
+            const by = sy + (ey - sy) * u + (Math.random() - 0.5) * jitter * 0.85 * env;
+            const bz = sz + (ez - sz) * u + (Math.random() - 0.5) * jitter * env;
+            attr.setXYZ(i, bx, by, bz);
+          }
+          attr.needsUpdate = true;
+          (line.material as THREE.LineBasicMaterial).opacity = Math.min(1, flick * fade);
+        };
+
+        updateLine(b.mainLine, 0.34);
+        updateLine(b.glowLine, 0.58);
+      }
+    }
+  }
+
+  private getChaseIntensityForPlayer(p: PlayerState, px: number, pz: number): number {
+    if (!this.roomState || p.status !== 'alive' || p.isHiding) return 0;
+    const c = this.roomState.creature;
+    if (c.stunTimer > 0) return 0;
+    const cx = this.creatureMesh ? this.creatureMesh.position.x : c.x;
+    const cz = this.creatureMesh ? this.creatureMesh.position.z : c.z;
+    const d = Math.hypot(cx - px, cz - pz);
+    if (c.behavior === 'chase' && c.targetPlayerId === p.id) {
+      return Math.max(0.55, Math.min(1, 1 - (d - 2.0) / 18.0));
+    }
+    if (c.behavior === 'chase' && d < 12.5) {
+      return Math.max(0.25, Math.min(1, (12.5 - d) / 9.5));
+    }
+    return 0;
+  }
+
+  private updateWaterReflectionUniforms(): void {
+    horrorShaderUniforms.uWaterCamPos.value.copy(this.camera.position);
+    const slotsPos = horrorShaderUniforms.uReflPos.value;
+    const slotsCol = horrorShaderUniforms.uReflColor.value;
+    let idx = 0;
+
+    const roleCoatRgb = (role: PlayerState['role']): [number, number, number] => {
+      if (role === 'healer') return [0.85, 0.9, 0.88];
+      if (role === 'decoder') return [0.16, 0.32, 0.52];
+      if (role === 'rescuer') return [0.58, 0.18, 0.2];
+      return [0.46, 0.24, 0.58];
+    };
+
+    if (!this.menuMode && this.roomState) {
+      // Slot 0..3: active visible survivors (local + teammates)
+      for (const p of this.roomState.players) {
+        if (idx >= 4) break;
+        if (p.status !== 'alive' && p.status !== 'downed') continue;
+        if (p.isHiding) continue;
+        let rx = p.x;
+        let rz = p.z;
+        if (p.id === this.localId) {
+          rx = this.pos.x;
+          rz = this.pos.z;
+        } else {
+          const entry = this.playerMeshes.get(p.id);
+          if (entry) {
+            rx = entry.group.position.x;
+            rz = entry.group.position.z;
+          }
+        }
+        const yOff = p.isCrouching ? -0.25 : p.status === 'downed' ? -0.95 : 0;
+        slotsPos[idx].set(rx, yOff, rz, 1.0);
+        const [r, g, b] = roleCoatRgb(p.role);
+        slotsCol[idx].set(r, g, b);
+        idx++;
+      }
+
+      // Remaining slot: the Entity!
+      if (this.creatureMesh && this.creatureMesh.visible && idx < 5) {
+        slotsPos[idx].set(this.creatureMesh.position.x, 0, this.creatureMesh.position.z, 2.0);
+        slotsCol[idx].set(0.32, 0.14, 0.16);
+        idx++;
+      }
+    }
+
+    for (; idx < 5; idx++) {
+      slotsPos[idx].set(0, -99, 0, 0);
+    }
+  }
+
   public triggerSkillVfx(kind: SkillVfxKind, x?: number, z?: number, casterId?: string): void {
     if (casterId) {
       this.skillCastTimers.set(casterId, 0.65);
@@ -3112,6 +3358,8 @@ export class HorrorScene {
     const chaseTarget = isChasing ? 1 : 0;
     horrorShaderUniforms.uChase.value +=
       (chaseTarget - horrorShaderUniforms.uChase.value) * Math.min(1, dt * 4);
+    this.updateWaterReflectionUniforms();
+    this.updateElectricShockBolts(dt, t);
 
     // Menu subtle camera sway over the dark investigation room
     if (this.menuMode) {
@@ -4034,6 +4282,8 @@ export class HorrorScene {
           flashlightOn: p.flashlightOn,
           speedBoosted: p.speedBoostTimer > 0,
           hitBoosted: p.hitBoostTimer > 0,
+          chaseIntensity: this.getChaseIntensityForPlayer(p, entry.group.position.x, entry.group.position.z),
+          isElectrocuted: (p.shockTimer ?? 0) > 0,
           time: tSec,
         },
         dt
@@ -4685,6 +4935,8 @@ export class HorrorScene {
           flashlightOn: this.flashlightOn && !isDowned,
           speedBoosted: local.speedBoostTimer > 0,
           hitBoosted: hasHitAdrenaline,
+          chaseIntensity: this.getChaseIntensityForPlayer(local, this.pos.x, this.pos.z),
+          isElectrocuted: (local.shockTimer ?? 0) > 0,
           time: tSec,
         },
         dt
@@ -4952,6 +5204,9 @@ export class HorrorScene {
     // 4. Cleanse Cursed Shrine (Hold)
     for (const sh of this.roomState.shrines) {
       if (!sh.completed && Math.hypot(sh.x - this.pos.x, sh.z - this.pos.z) < 2.9) {
+        if ((local.shockTimer ?? 0) > 0) {
+          return `⚡ ELECTROCUTED! Cannot decode (${local.shockTimer.toFixed(1)}s)`;
+        }
         return `[HOLD E] Cleanse Cursed Shrine (${Math.round(sh.progress)}%) — or Speak Scripture!`;
       }
     }
@@ -4961,6 +5216,9 @@ export class HorrorScene {
       if (Math.hypot(gate.x - this.pos.x, gate.z - this.pos.z) < 3.1) {
         if (gate.isOpen) return `[E] ESCAPE THROUGH ${gate.label.toUpperCase()}!`;
         if (this.roomState.gatesPowered) {
+          if ((local.shockTimer ?? 0) > 0) {
+            return `⚡ ELECTROCUTED! Cannot unlock (${local.shockTimer.toFixed(1)}s)`;
+          }
           return `[HOLD E] Unlock ${gate.label} (${Math.round(gate.unlockProgress)}%)`;
         }
         const rem = Math.max(0, this.roomState.shrinesRequired - this.roomState.shrinesCompleted);
