@@ -22,6 +22,7 @@ import { MatchResultScreen } from './components/MatchResultScreen';
 import { RotateDeviceOverlay } from './components/RotateDeviceOverlay';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { LoadingOverlay } from './components/LoadingOverlay';
+import { ServerWakeOverlay } from './components/ServerWakeOverlay';
 import { ReconnectModal, ReconnectSessionInfo } from './components/ReconnectModal';
 import { detectDeviceLayout, DeviceLayoutInfo } from './utils/deviceLayout';
 
@@ -112,6 +113,8 @@ export const App: React.FC = () => {
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [serverRegion, setServerRegion] = useState<string | null>(null);
   const [serverStatus, setServerStatus] = useState<'ready' | 'waking' | 'connecting'>('connecting');
+  const [wakeOverlayArmed, setWakeOverlayArmed] = useState(false);
+  const [wakeOverlayDismissed, setWakeOverlayDismissed] = useState(false);
   const [lobbyBusy, setLobbyBusy] = useState(false);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
@@ -233,6 +236,19 @@ export const App: React.FC = () => {
       // ignore private-browsing storage restrictions
     }
   }, [playerName]);
+
+  // Show full-screen wake loading screen only if Render takes >650ms (sleeping cold start!)
+  useEffect(() => {
+    if (connected || serverStatus !== 'waking') {
+      setWakeOverlayArmed(false);
+      if (connected) setWakeOverlayDismissed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setWakeOverlayArmed(true);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [connected, serverStatus]);
 
   // Initialize Unified GameClient (Vercel + Neon Serverless in production, Socket.IO in local dev) & 3D HorrorScene
   useEffect(() => {
@@ -679,6 +695,10 @@ export const App: React.FC = () => {
     setLobbyError(null);
     const client = clientRef.current;
     if (!client) return;
+    if (!connected && serverStatus === 'waking') {
+      setWakeOverlayDismissed(false);
+      setWakeOverlayArmed(true);
+    }
     setLobbyBusy(true);
     const res = await client.findMatch(playerName);
     setLobbyBusy(false);
@@ -707,6 +727,10 @@ export const App: React.FC = () => {
       return;
     }
 
+    if (!connected && serverStatus === 'waking') {
+      setWakeOverlayDismissed(false);
+      setWakeOverlayArmed(true);
+    }
     const res = await client.createRoom(playerName);
     setLobbyBusy(false);
     if (!res.ok) {
@@ -725,6 +749,10 @@ export const App: React.FC = () => {
     setLobbyError(null);
     const client = clientRef.current;
     if (!client) return;
+    if (!connected && serverStatus === 'waking') {
+      setWakeOverlayDismissed(false);
+      setWakeOverlayArmed(true);
+    }
     setLobbyBusy(true);
     const res = await client.joinRoom(code, playerName);
     setLobbyBusy(false);
@@ -1022,6 +1050,19 @@ export const App: React.FC = () => {
           bonkFlash={bonkFlash}
         />
       )}
+
+      {/* Full-Screen Render Server Wake-Up Loading Screen (auto-hides on connect; skippable for instant Solo) */}
+      {!connected &&
+        serverStatus === 'waking' &&
+        wakeOverlayArmed &&
+        !wakeOverlayDismissed &&
+        !isPlaying &&
+        !loadingState?.active && (
+          <ServerWakeOverlay
+            region={serverRegion}
+            onSkipToMenu={() => setWakeOverlayDismissed(true)}
+          />
+        )}
 
       {/* Pre-Match & Reconnect Loading Screen */}
       {loadingState?.active && (

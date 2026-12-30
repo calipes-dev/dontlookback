@@ -1,12 +1,12 @@
-const CACHE_NAME = 'dlb-shell-v4';
+const CACHE_NAME = 'dlb-shell-v5';
 const APP_SHELL = [
   '/',
-  '/manifest.webmanifest',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-  '/icons/icon-maskable-192.png',
-  '/icons/icon-maskable-512.png',
-  '/icons/apple-touch-icon-180.png',
+  '/manifest.webmanifest?v=2',
+  '/icons/icon-192.png?v=2',
+  '/icons/icon-512.png?v=2',
+  '/icons/icon-maskable-192.png?v=2',
+  '/icons/icon-maskable-512.png?v=2',
+  '/icons/apple-touch-icon-180.png?v=2',
 ];
 
 const OFFLINE_FALLBACK_HTML =
