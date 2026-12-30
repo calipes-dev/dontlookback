@@ -1563,8 +1563,8 @@ export class GameEngine {
   private startLoop(): void {
     this.stopLoop();
     this.lastTickTime = Date.now();
-    // 65ms (~15Hz) lean sync tick — pairs with 60 FPS client interpolation for ultra-smooth zero-lag performance!
-    this.tickInterval = setInterval(() => this.tick(), 65);
+    // 50ms (20Hz) lean sync tick — pairs with compact single-MTU delta packets & 60 FPS client interpolation!
+    this.tickInterval = setInterval(() => this.tick(), 50);
   }
 
   private stopLoop(): void {

@@ -1,13 +1,6 @@
-const VOICE_RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-  iceCandidatePoolSize: 4,
-};
+import { buildRtcConfig } from './iceConfig';
+
+const VOICE_RTC_CONFIG: RTCConfiguration = buildRtcConfig();
 
 const FALLBACK_SAMPLE_RATE = 8000;
 const FALLBACK_CHUNK_SAMPLES = 2240; // ~280ms per chunk (~2.2 KB base64, ONLY sent while speaking & P2P not connected!)

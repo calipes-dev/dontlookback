@@ -23,6 +23,7 @@ import { RotateDeviceOverlay } from './components/RotateDeviceOverlay';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { ReconnectModal, ReconnectSessionInfo } from './components/ReconnectModal';
+import { detectDeviceLayout, DeviceLayoutInfo } from './utils/deviceLayout';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL?.trim() || undefined;
 const SETTINGS_KEY = 'dlb_settings_v1';
@@ -68,22 +69,14 @@ const clearActiveSession = () => {
   }
 };
 
-const detectMobile = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  const hasTouch =
-    'ontouchstart' in window ||
-    navigator.maxTouchPoints > 0 ||
-    window.matchMedia('(pointer: coarse)').matches;
-  const isCompactViewport = Math.min(window.innerWidth, window.innerHeight) <= 540;
-  return hasTouch || isCompactViewport;
-};
+const initialDeviceLayout = detectDeviceLayout();
 
 const DEFAULT_SETTINGS: GameSettings = {
-  masterVolume: detectMobile() ? 1.0 : 0.85,
-  musicVolume: detectMobile() ? 0.85 : 0.65,
-  sfxVolume: detectMobile() ? 1.0 : 0.9,
+  masterVolume: initialDeviceLayout.isMobile ? 1.0 : 0.85,
+  musicVolume: initialDeviceLayout.isMobile ? 0.85 : 0.65,
+  sfxVolume: initialDeviceLayout.isMobile ? 1.0 : 0.9,
   muted: false,
-  videoQuality: detectMobile() ? 'medium' : 'high',
+  videoQuality: initialDeviceLayout.isMobile ? 'medium' : 'high',
 };
 
 export const App: React.FC = () => {
@@ -111,6 +104,7 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showMultiplayer, setShowMultiplayer] = useState(false);
+  const [minimapOpen, setMinimapOpen] = useState(false);
   const [room, setRoom] = useState<RoomStatePayload | null>(null);
   const [localId, setLocalId] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
@@ -163,19 +157,13 @@ export const App: React.FC = () => {
   const [micLevel, setMicLevel] = useState(0);
   const activeVerseRef = useRef<BibleVerse | null>(null);
 
-  const [isMobile, setIsMobile] = useState<boolean>(detectMobile);
-  const [isPortrait, setIsPortrait] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.matchMedia('(orientation: portrait)').matches || window.innerHeight > window.innerWidth;
-  });
+  const [deviceLayout, setDeviceLayout] = useState<DeviceLayoutInfo>(detectDeviceLayout);
+  const isMobile = deviceLayout.isMobile;
+  const isPortrait = deviceLayout.isPortrait;
 
   useEffect(() => {
     const updateDeviceLayout = () => {
-      const portrait =
-        window.matchMedia('(orientation: portrait)').matches ||
-        window.innerHeight > window.innerWidth;
-      setIsPortrait(portrait);
-      setIsMobile(detectMobile());
+      setDeviceLayout(detectDeviceLayout());
     };
     updateDeviceLayout();
     window.addEventListener('resize', updateDeviceLayout);
@@ -630,6 +618,7 @@ export const App: React.FC = () => {
           onUseSkill: () => client.useSkill(),
           onCallHelp: () => client.callForHelp(),
           onToggleMic: () => void handleToggleVoiceMic(),
+          onToggleMinimap: () => setMinimapOpen((prev) => !prev),
           onFlashlightBlind: () => client.triggerFlashlightBlind(),
           onPromptChange: (p) => setPrompt(p),
           onFlashlightChange: (on) => setFlashlightOn(on),
@@ -842,6 +831,12 @@ export const App: React.FC = () => {
   const isEnded = room?.phase === 'ended';
   const showResultScreen = Boolean(isEnded && showGameOverDelayed && room && localId);
 
+  useEffect(() => {
+    if (!isPlaying) {
+      setMinimapOpen(false);
+    }
+  }, [isPlaying]);
+
   // Redirect cleanly to #/results screen when a match finishes (and restore root URL when returning!)
   useEffect(() => {
     try {
@@ -935,6 +930,7 @@ export const App: React.FC = () => {
           onlineCount={onlineCount}
           busy={lobbyBusy}
           error={lobbyError}
+          deviceTier={deviceLayout.tier}
           voiceMicOn={voiceMicOn}
           onToggleMic={() => void handleToggleVoiceMic()}
           onFindMatch={handleFindMatch}
@@ -972,6 +968,10 @@ export const App: React.FC = () => {
           isPointerLocked={isPointerLocked}
           bannerMessage={bannerMessage}
           isMobile={isMobile}
+          deviceTier={deviceLayout.tier}
+          minimapOpen={minimapOpen}
+          onToggleMinimap={() => setMinimapOpen((v) => !v)}
+          onCloseMinimap={() => setMinimapOpen(false)}
           pingMs={pingMs}
           activeVerse={activeVerse}
           verseMatchedCount={verseMatchedCount}

@@ -37,6 +37,9 @@ const io = new Server(server, {
     origin: corsOrigin,
     methods: ['GET', 'POST'],
   },
+  perMessageDeflate: false,
+  pingInterval: 10000,
+  pingTimeout: 8000,
 });
 
 const rooms = new Map<string, GameRoom>();

@@ -1,6 +1,14 @@
 import { io, Socket } from 'socket.io-client';
 import { GameEngine } from '@shared/GameEngine';
 import {
+  applyCompactTick,
+  applyWorldDelta,
+  CompactTickPayload,
+  needsFullKeyframe,
+  packCompactTick,
+  WorldObjectsDelta,
+} from '@shared/netSync';
+import {
   GameEventPayload,
   LocationTheme,
   PlayerInputPayload,
@@ -9,6 +17,7 @@ import {
   SkillCheckOutcome,
   SurvivorRole,
 } from '@shared/types';
+import { buildRtcConfig } from './iceConfig';
 
 export interface SessionCheckResult {
   active: boolean;
@@ -44,21 +53,15 @@ interface HostPeer {
   pendingIce: RTCIceCandidateInit[];
 }
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
+const RTC_CONFIG: RTCConfiguration = buildRtcConfig();
 
 /**
- * Real-Time Unified Game Client (Vercel + Neon ONLY — Zero Render!):
- * 1. Direct WebRTC UDP DataChannels (P2P) between Host & Guests (~15-45ms real-time multiplayer!)
- *    signaled automatically through /api/rooms (Neon PostgreSQL).
- * 2. Automatic fast single-query HTTP fallback if a strict NAT/firewall blocks WebRTC.
+ * Real-Time Unified Game Client (Vercel + Neon + STUN/TURN WebRTC):
+ * 1. Direct/TURN-relayed WebRTC UDP DataChannels between Host & Guests (~15-65ms across different WiFi/4G!)
+ *    using single-MTU (~500B) compact delta ticks with sequence ordering and automatic ICE recovery.
+ * 2. Fast HTTP fallback if a strict corporate firewall blocks all UDP & TCP TURN.
  * 3. Instant 0ms in-browser Solo + 3 AI Bots, submitting scores to Neon /api/leaderboard.
- * 4. Local Socket.IO support during local dev (`npm run dev` / `npm start`).
+ * 4. Local Socket.IO support during local dev (`npm run dev` / `npm start`) with WebSocket-first + compact ticks.
  */
 export class GameClient {
   private callbacks: GameClientCallbacks;
@@ -73,24 +76,40 @@ export class GameClient {
   private pendingHostEvents: GameEventPayload[] = [];
   private pendingHostSignals: Record<string, unknown>[] = [];
   private pendingGuestActions: Record<string, unknown>[] = [];
+  private pendingGuestRoles = new Map<string, SurvivorRole>();
+  private lastJoinedPlayerName = 'Survivor';
+  private lastSelectedRole: SurvivorRole | null = null;
   private latestGuestInput: PlayerInputPayload | null = null;
   private lastEventSeq = 0;
   private lastSignalSeq = 0;
   private syncTimeout: ReturnType<typeof setTimeout> | null = null;
+  private iceFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private syncInFlight = false;
   private syncUrgent = false;
   private syncGen = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private smoothedPing: number | null = null;
   private disposed = false;
+
+  // Compact single-MTU delta state (host sender + guest/socket receiver)
+  private lastHostBroadcastState: RoomStatePayload | null = null;
+  private hostTickSeq = 0;
+  private hostTicksSinceKeyframe = 0;
+  private lastReceivedState: RoomStatePayload | null = null;
+  private lastReceivedTickSeq = 0;
 
   // WebRTC Peer-to-Peer Real-Time Channels
   private hostPeers = new Map<string, HostPeer>();
+  private earlyHostIce = new Map<string, RTCIceCandidateInit[]>();
   private guestPc: RTCPeerConnection | null = null;
   private guestGameCh: RTCDataChannel | null = null;
   private guestCtrlCh: RTCDataChannel | null = null;
   private guestPendingIce: RTCIceCandidateInit[] = [];
   private guestRtcOpen = false;
+  private guestRtcRetries = 0;
+  private guestRtcWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private guestRtcRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(playerToken: string, callbacks: GameClientCallbacks) {
     this.playerToken = playerToken;
@@ -117,10 +136,55 @@ export class GameClient {
     return this.playerToken;
   }
 
+  private reportPingSample(rawMs: number, resetBaseline = false): void {
+    const sample = Math.max(1, Math.min(2500, Math.round(rawMs)));
+    if (resetBaseline || this.smoothedPing === null) {
+      this.smoothedPing = sample;
+    } else {
+      // Smooth jitter with EMA while clamping single-packet outlier spikes so ping feels steady & accurate
+      const delta = sample - this.smoothedPing;
+      const clampedDelta =
+        delta > 0 ? Math.min(delta, Math.max(45, this.smoothedPing * 0.7)) : delta;
+      this.smoothedPing = Math.max(1, Math.round(this.smoothedPing + clampedDelta * 0.3));
+    }
+    this.callbacks.onPingChange(this.smoothedPing);
+  }
+
+  private handleIncomingFullState(state: RoomStatePayload, seq?: number): void {
+    this.lastReceivedState = state;
+    if (typeof seq === 'number' && seq > this.lastReceivedTickSeq) {
+      this.lastReceivedTickSeq = seq;
+    } else if (state.phase !== 'playing') {
+      this.lastReceivedTickSeq = 0;
+    }
+    this.callbacks.onRoomState(state);
+  }
+
+  private handleIncomingCompactTick(tick: CompactTickPayload): void {
+    if (!tick || typeof tick.seq !== 'number') return;
+    // Discard out-of-order UDP packets so jitter NEVER snaps players backward!
+    if (tick.seq <= this.lastReceivedTickSeq) return;
+    const merged = applyCompactTick(this.lastReceivedState, tick);
+    if (!merged) return;
+    this.lastReceivedTickSeq = tick.seq;
+    this.lastReceivedState = merged;
+    this.callbacks.onRoomState(merged);
+  }
+
+  private handleIncomingWorldDelta(delta: WorldObjectsDelta): void {
+    if (!this.lastReceivedState || !delta) return;
+    this.lastReceivedState = applyWorldDelta(this.lastReceivedState, delta);
+    this.callbacks.onRoomState(this.lastReceivedState);
+  }
+
   private initSocketWithFallback(serverUrl?: string): void {
-    const socket = serverUrl
-      ? io(serverUrl, { transports: ['polling', 'websocket'], reconnectionAttempts: 3, timeout: 4000 })
-      : io({ transports: ['polling', 'websocket'], reconnectionAttempts: 3, timeout: 4000 });
+    const opts = {
+      transports: ['websocket', 'polling'] as ('websocket' | 'polling')[],
+      upgrade: true,
+      reconnectionAttempts: 4,
+      timeout: 4000,
+    };
+    const socket = serverUrl ? io(serverUrl, opts) : io(opts);
     this.socket = socket;
 
     const fallbackTimer = window.setTimeout(() => {
@@ -134,12 +198,14 @@ export class GameClient {
     socket.on('connect', () => {
       window.clearTimeout(fallbackTimer);
       this.useSocketMode = true;
+      this.smoothedPing = null;
       this.callbacks.onConnectedChange(true, socket.id ?? this.playerToken);
       this.startSocketPingLoop();
     });
 
     socket.on('disconnect', () => {
       if (this.useSocketMode) {
+        this.smoothedPing = null;
         this.callbacks.onConnectedChange(false, null);
         this.callbacks.onPingChange(null);
       }
@@ -150,7 +216,15 @@ export class GameClient {
     });
 
     socket.on('room_state', (state: RoomStatePayload) => {
-      if (this.useSocketMode) this.callbacks.onRoomState(state);
+      if (this.useSocketMode) this.handleIncomingFullState(state);
+    });
+
+    socket.on('room_tick', (tick: CompactTickPayload) => {
+      if (this.useSocketMode) this.handleIncomingCompactTick(tick);
+    });
+
+    socket.on('world_delta', (delta: WorldObjectsDelta) => {
+      if (this.useSocketMode) this.handleIncomingWorldDelta(delta);
     });
 
     socket.on('game_event', (evt: GameEventPayload) => {
@@ -170,15 +244,16 @@ export class GameClient {
       if (this.disposed || !this.useSocketMode || !this.socket?.connected) return;
       const t0 = performance.now();
       this.socket.emit('ping_check', () => {
-        this.callbacks.onPingChange(Math.max(1, Math.round(performance.now() - t0)));
+        this.reportPingSample(performance.now() - t0);
       });
     };
     measure();
-    this.pingTimer = setInterval(measure, 2500);
+    this.pingTimer = setInterval(measure, 1500);
   }
 
   private activateServerlessMode(): void {
     this.useSocketMode = false;
+    this.smoothedPing = null;
     this.callbacks.onConnectedChange(true, this.playerToken);
     this.callbacks.onPingChange(1);
     this.startHeartbeat();
@@ -236,7 +311,32 @@ export class GameClient {
 
   // ==================== WEBRTC REAL-TIME P2P LAYER ====================
 
+  private clearGuestRtcTimers(): void {
+    if (this.guestRtcWatchdog) {
+      clearTimeout(this.guestRtcWatchdog);
+      this.guestRtcWatchdog = null;
+    }
+    if (this.guestRtcRetryTimer) {
+      clearTimeout(this.guestRtcRetryTimer);
+      this.guestRtcRetryTimer = null;
+    }
+  }
+
+  private scheduleIceFlush(): void {
+    if (this.disposed || this.useSocketMode) return;
+    if (this.iceFlushTimer) return;
+    this.iceFlushTimer = setTimeout(() => {
+      this.iceFlushTimer = null;
+      this.flushSyncSoon();
+    }, 28);
+  }
+
   private closeAllWebRTC(): void {
+    this.clearGuestRtcTimers();
+    if (this.iceFlushTimer) {
+      clearTimeout(this.iceFlushTimer);
+      this.iceFlushTimer = null;
+    }
     for (const peer of this.hostPeers.values()) {
       try {
         peer.gameCh?.close();
@@ -247,6 +347,7 @@ export class GameClient {
       }
     }
     this.hostPeers.clear();
+    this.earlyHostIce.clear();
 
     if (this.guestPc) {
       try {
@@ -269,9 +370,24 @@ export class GameClient {
     }
   }
 
-  /** Guest initiates direct UDP WebRTC connection to the Host right after joining! */
-  private initGuestWebRTC(): void {
+  private scheduleGuestRtcRetry(delayMs?: number): void {
+    if (this.disposed || this.mode !== 'guest' || !this.roomCode) return;
+    if (this.guestRtcOpen || this.guestRtcRetries >= 6) return;
+    if (this.guestRtcRetryTimer) return;
+    const wait = delayMs ?? Math.min(10000, 2200 + this.guestRtcRetries * 1800);
+    this.guestRtcRetries++;
+    this.guestRtcRetryTimer = setTimeout(() => {
+      this.guestRtcRetryTimer = null;
+      if (!this.disposed && this.mode === 'guest' && this.roomCode && !this.guestRtcOpen) {
+        this.initGuestWebRTC(true);
+      }
+    }, wait);
+  }
+
+  /** Guest initiates direct/TURN-relayed UDP WebRTC connection to the Host right after joining! */
+  private initGuestWebRTC(isRetry = false): void {
     if (typeof RTCPeerConnection === 'undefined') return;
+    if (!isRetry) this.guestRtcRetries = 0;
     this.closeAllWebRTC();
 
     try {
@@ -280,32 +396,77 @@ export class GameClient {
       this.guestPendingIce = [];
       this.guestRtcOpen = false;
 
-      // Unordered 0-retransmit UDP channel for ultra-low-latency positions & state snapshots
+      // Unordered 0-retransmit UDP channel for ultra-low-latency single-MTU positions & delta ticks
       const gameCh = pc.createDataChannel('game', { ordered: false, maxRetransmits: 0 });
-      // Reliable ordered channel for interact/skill/events/ping
+      // Reliable ordered channel for keyframes, world deltas, role picks, interact/skill/events/ping
       const ctrlCh = pc.createDataChannel('ctrl', { ordered: true });
       this.guestGameCh = gameCh;
       this.guestCtrlCh = ctrlCh;
 
       const updateOpen = () => {
+        if (this.guestPc !== pc) return;
+        const wasOpen = this.guestRtcOpen;
         const open = gameCh.readyState === 'open' || ctrlCh.readyState === 'open';
         this.guestRtcOpen = open;
         if (open) {
-          this.startGuestRtcPingLoop();
+          this.clearGuestRtcTimers();
+          this.guestRtcRetries = 0;
+          if (!wasOpen) {
+            // Reset ping baseline immediately when switching from slow HTTP to fast WebRTC!
+            this.smoothedPing = null;
+            this.startGuestRtcPingLoop();
+          }
+          // Ensure host has our join & latest role immediately over reliable ctrlCh!
+          if (ctrlCh.readyState === 'open') {
+            try {
+              ctrlCh.send(
+                JSON.stringify({
+                  t: 'a',
+                  d: {
+                    type: 'join',
+                    playerToken: this.playerToken,
+                    playerName: this.lastJoinedPlayerName,
+                  },
+                })
+              );
+              if (this.lastSelectedRole) {
+                ctrlCh.send(
+                  JSON.stringify({
+                    t: 'a',
+                    d: {
+                      type: 'select_role',
+                      playerToken: this.playerToken,
+                      role: this.lastSelectedRole,
+                    },
+                  })
+                );
+              }
+            } catch {
+              // ignore
+            }
+          }
+        } else if (wasOpen) {
+          // Lost WebRTC channel — kick HTTP fallback immediately & attempt seamless recovery!
+          this.flushSyncSoon();
+          this.scheduleGuestRtcRetry(2000);
         }
       };
 
       const handleMsg = (ev: MessageEvent) => {
         try {
           const msg = JSON.parse(String(ev.data));
-          if (msg.t === 's' && msg.d) {
-            this.callbacks.onRoomState(msg.d as RoomStatePayload);
+          if (msg.t === 'u' && msg.d) {
+            this.handleIncomingCompactTick(msg.d as CompactTickPayload);
+          } else if (msg.t === 'w' && msg.d) {
+            this.handleIncomingWorldDelta(msg.d as WorldObjectsDelta);
+          } else if (msg.t === 's' && msg.d) {
+            this.handleIncomingFullState(msg.d as RoomStatePayload, msg.seq);
           } else if (msg.t === 'e' && msg.d) {
             this.callbacks.onGameEvent(msg.d as GameEventPayload);
           } else if (msg.t === 'v' && msg.from && msg.payload) {
             this.callbacks.onVoiceSignal?.(String(msg.from), msg.payload);
           } else if (msg.t === 'pong' && typeof msg.ts === 'number') {
-            this.callbacks.onPingChange(Math.max(1, Math.round(performance.now() - msg.ts)));
+            this.reportPingSample(performance.now() - msg.ts);
           }
         } catch {
           // ignore malformed packet
@@ -320,34 +481,63 @@ export class GameClient {
       ctrlCh.onmessage = handleMsg;
 
       pc.onicecandidate = (e) => {
+        if (this.guestPc !== pc) return;
         if (e.candidate) {
           this.pendingGuestActions.push({
             type: 'rtc_ice',
             playerToken: this.playerToken,
             candidate: e.candidate.toJSON(),
           });
+          this.scheduleIceFlush();
         }
       };
 
       pc.onconnectionstatechange = () => {
+        if (this.guestPc !== pc) return;
         if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
           this.guestRtcOpen = false;
+          this.flushSyncSoon();
+          this.scheduleGuestRtcRetry(1800);
+        } else if (pc.connectionState === 'disconnected') {
+          // Give ICE 2.5s to self-heal before re-offering
+          if (!this.guestRtcRetryTimer) {
+            this.scheduleGuestRtcRetry(2500);
+          }
         }
       };
 
+      pc.oniceconnectionstatechange = () => {
+        if (this.guestPc !== pc) return;
+        if (pc.iceConnectionState === 'failed') {
+          this.guestRtcOpen = false;
+          this.flushSyncSoon();
+          this.scheduleGuestRtcRetry(1600);
+        }
+      };
+
+      // Watchdog: if initial NAT punch/TURN takes too long (>6.5s), automatically retry offer!
+      this.guestRtcWatchdog = setTimeout(() => {
+        this.guestRtcWatchdog = null;
+        if (!this.disposed && this.mode === 'guest' && this.guestPc === pc && !this.guestRtcOpen) {
+          this.scheduleGuestRtcRetry(1000);
+        }
+      }, 6500);
+
       void (async () => {
         const offer = await pc.createOffer();
+        if (this.guestPc !== pc) return;
         await pc.setLocalDescription(offer);
         this.pendingGuestActions.push({
           type: 'rtc_offer',
           playerToken: this.playerToken,
           sdp: offer,
         });
+        this.flushSyncSoon();
       })().catch(() => {
-        // Gracefully stay on fast HTTP fallback
+        this.scheduleGuestRtcRetry(2500);
       });
     } catch {
-      // Gracefully stay on fast HTTP fallback
+      this.scheduleGuestRtcRetry(3000);
     }
   }
 
@@ -355,16 +545,22 @@ export class GameClient {
     if (this.pingTimer) clearInterval(this.pingTimer);
     const sendPing = () => {
       if (this.disposed || this.mode !== 'guest') return;
-      if (this.guestCtrlCh?.readyState === 'open') {
+      const ch =
+        this.guestGameCh?.readyState === 'open'
+          ? this.guestGameCh
+          : this.guestCtrlCh?.readyState === 'open'
+          ? this.guestCtrlCh
+          : null;
+      if (ch) {
         try {
-          this.guestCtrlCh.send(JSON.stringify({ t: 'ping', ts: performance.now() }));
+          ch.send(JSON.stringify({ t: 'ping', ts: performance.now() }));
         } catch {
           // ignore
         }
       }
     };
     sendPing();
-    this.pingTimer = setInterval(sendPing, 2000);
+    this.pingTimer = setInterval(sendPing, 1500);
   }
 
   private async handleGuestHostSignal(sig: any): Promise<void> {
@@ -389,11 +585,11 @@ export class GameClient {
         }
       }
     } catch {
-      // Ignore signaling race; HTTP fallback remains active
+      // Ignore signaling race; watchdog/HTTP fallback remains active
     }
   }
 
-  /** Host accepts a Guest's WebRTC offer and opens direct P2P real-time channels! */
+  /** Host accepts a Guest's WebRTC offer and opens direct/TURN-relayed real-time channels! */
   private async handleHostRtcOffer(guestId: string, sdp: RTCSessionDescriptionInit): Promise<void> {
     if (typeof RTCPeerConnection === 'undefined') return;
     const prev = this.hostPeers.get(guestId);
@@ -408,16 +604,27 @@ export class GameClient {
 
     try {
       const pc = new RTCPeerConnection(RTC_CONFIG);
-      const peer: HostPeer = { pc, gameCh: null, ctrlCh: null, pendingIce: [] };
+      const earlyIce = this.earlyHostIce.get(guestId) ?? [];
+      this.earlyHostIce.delete(guestId);
+      const peer: HostPeer = { pc, gameCh: null, ctrlCh: null, pendingIce: earlyIce };
       this.hostPeers.set(guestId, peer);
 
       pc.onicecandidate = (e) => {
+        if (this.hostPeers.get(guestId)?.pc !== pc) return;
         if (e.candidate) {
           this.pendingHostSignals.push({
             to: guestId,
             type: 'rtc_ice',
             candidate: e.candidate.toJSON(),
           });
+          this.scheduleIceFlush();
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (this.hostPeers.get(guestId)?.pc !== pc) return;
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          this.hostPeers.delete(guestId);
         }
       };
 
@@ -427,10 +634,13 @@ export class GameClient {
         else peer.ctrlCh = ch;
 
         ch.onopen = () => {
-          // Immediately push fresh full state over P2P as soon as channel opens!
+          // Immediately push fresh full keyframe over reliable channel (or opened channel)
           if (this.engine) {
+            const target = peer.ctrlCh?.readyState === 'open' ? peer.ctrlCh : ch;
             try {
-              ch.send(JSON.stringify({ t: 's', d: this.engine.getState() }));
+              target.send(
+                JSON.stringify({ t: 's', seq: this.hostTickSeq, d: this.engine.getState() })
+              );
             } catch {
               // ignore
             }
@@ -466,6 +676,7 @@ export class GameClient {
         type: 'rtc_answer',
         sdp: answer,
       });
+      this.flushSyncSoon();
     } catch {
       // Fallback remains active
     }
@@ -473,7 +684,15 @@ export class GameClient {
 
   private async handleHostRtcIce(guestId: string, candidate: RTCIceCandidateInit): Promise<void> {
     const peer = this.hostPeers.get(guestId);
-    if (!peer) return;
+    if (!peer) {
+      // Buffer early ICE candidates that arrive slightly before rtc_offer!
+      const list = this.earlyHostIce.get(guestId) ?? [];
+      if (list.length < 32) {
+        list.push(candidate);
+        this.earlyHostIce.set(guestId, list);
+      }
+      return;
+    }
     try {
       if (peer.pc.remoteDescription) {
         await peer.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
@@ -488,7 +707,9 @@ export class GameClient {
   private broadcastToRtcPeers(payload: string, reliable: boolean): void {
     for (const peer of this.hostPeers.values()) {
       const ch = reliable ? peer.ctrlCh ?? peer.gameCh : peer.gameCh ?? peer.ctrlCh;
-      if (ch && ch.readyState === 'open' && ch.bufferedAmount < 65536) {
+      // Tight backpressure threshold on UDP channel so slow WiFi links NEVER queue stale frames!
+      const maxBuf = reliable ? 131072 : 16384;
+      if (ch && ch.readyState === 'open' && ch.bufferedAmount < maxBuf) {
         try {
           ch.send(payload);
         } catch {
@@ -516,7 +737,8 @@ export class GameClient {
   private sendGuestRtc(action: Record<string, unknown>, reliable: boolean): boolean {
     if (!this.guestRtcOpen) return false;
     const ch = reliable ? this.guestCtrlCh ?? this.guestGameCh : this.guestGameCh ?? this.guestCtrlCh;
-    if (ch && ch.readyState === 'open') {
+    const maxBuf = reliable ? 131072 : 16384;
+    if (ch && ch.readyState === 'open' && ch.bufferedAmount < maxBuf) {
       try {
         ch.send(JSON.stringify({ t: 'a', d: action }));
         return true;
@@ -555,9 +777,17 @@ export class GameClient {
     this.pendingHostEvents = [];
     this.pendingHostSignals = [];
     this.pendingGuestActions = [];
+    this.pendingGuestRoles.clear();
+    this.lastSelectedRole = null;
     this.latestGuestInput = null;
     this.lastEventSeq = 0;
     this.lastSignalSeq = 0;
+    this.lastHostBroadcastState = null;
+    this.hostTickSeq = 0;
+    this.hostTicksSinceKeyframe = 0;
+    this.lastReceivedState = null;
+    this.lastReceivedTickSeq = 0;
+    this.smoothedPing = null;
   }
 
   private spawnLocalEngine(
@@ -565,12 +795,43 @@ export class GameClient {
     isNetworkedHost: boolean,
     isMatchmaking = false
   ): GameEngine {
+    this.lastHostBroadcastState = null;
+    this.hostTickSeq = 0;
+    this.hostTicksSinceKeyframe = 0;
+
     const eng = new GameEngine(
       code,
       {
         onBroadcastState: (state) => {
           if (isNetworkedHost && this.hostPeers.size > 0) {
-            this.broadcastToRtcPeers(JSON.stringify({ t: 's', d: state }), false);
+            this.hostTickSeq++;
+            const forceFull =
+              needsFullKeyframe(this.lastHostBroadcastState, state) ||
+              this.hostTicksSinceKeyframe >= 40;
+
+            if (forceFull) {
+              this.hostTicksSinceKeyframe = 0;
+              this.lastHostBroadcastState = structuredClone(state);
+              // Send full keyframes reliably over ctrlCh so they NEVER get dropped by UDP fragmentation!
+              this.broadcastToRtcPeers(
+                JSON.stringify({ t: 's', seq: this.hostTickSeq, d: state }),
+                true
+              );
+            } else {
+              this.hostTicksSinceKeyframe++;
+              const { tick, worldChanged } = packCompactTick(
+                state,
+                this.hostTickSeq,
+                this.lastHostBroadcastState
+              );
+              this.lastHostBroadcastState = structuredClone(state);
+
+              if (worldChanged) {
+                this.broadcastToRtcPeers(JSON.stringify({ t: 'w', d: worldChanged }), true);
+              }
+              // Single-MTU (~500B) UDP tick — zero fragmentation, smooth across different WiFi networks!
+              this.broadcastToRtcPeers(JSON.stringify({ t: 'u', d: tick }), false);
+            }
           }
           this.callbacks.onRoomState(state);
         },
@@ -659,13 +920,13 @@ export class GameClient {
       }
 
       if (this.disposed || gen !== this.syncGen || this.mode !== 'host') return;
-      // Immediately flush if new voice/WebRTC signals arrived while in-flight!
+      // Immediately flush if new voice/WebRTC signals or lobby changes arrived while in-flight!
       const hasPending =
         this.syncUrgent ||
         this.pendingHostSignals.length > 0 ||
         this.pendingHostEvents.length > 0;
       const inGameAllRtc = state.phase === 'playing' && this.allHumanGuestsHaveRtc();
-      const nextDelay = hasPending ? 45 : inGameAllRtc ? 3500 : state.phase === 'lobby' ? 200 : 85;
+      const nextDelay = hasPending ? 25 : inGameAllRtc ? 3500 : state.phase === 'lobby' ? 120 : 40;
       this.syncTimeout = setTimeout(() => void loop(), nextDelay);
     };
 
@@ -687,18 +948,33 @@ export class GameClient {
       case 'join':
         if (!this.engine.players.has(pid) && this.engine.getHumanCount() < 4) {
           this.engine.addPlayer(pid, String(act.playerName || 'Survivor'), pid);
+          const queuedRole = this.pendingGuestRoles.get(pid);
+          if (queuedRole) {
+            this.pendingGuestRoles.delete(pid);
+            this.engine.selectRole(pid, queuedRole);
+          }
+          this.flushSyncSoon();
         }
         break;
       case 'reconnect':
         this.engine.reconnectPlayer(pid, pid);
         break;
       case 'leave':
+        this.pendingGuestRoles.delete(pid);
+        this.earlyHostIce.delete(pid);
         this.engine.removePlayer(pid);
         this.hostPeers.get(pid)?.pc.close();
         this.hostPeers.delete(pid);
         break;
       case 'select_role':
-        if (act.role) this.engine.selectRole(pid, act.role as SurvivorRole);
+        if (act.role) {
+          if (this.engine.players.has(pid)) {
+            this.engine.selectRole(pid, act.role as SurvivorRole);
+          } else {
+            // Buffer role pick if guest tapped a role before join finished syncing!
+            this.pendingGuestRoles.set(pid, act.role as SurvivorRole);
+          }
+        }
         break;
       case 'client_ready':
         this.engine.markClientReady(pid);
@@ -800,7 +1076,7 @@ export class GameClient {
           const data = await res.json();
           if (data.ok) {
             if (!this.guestRtcOpen) {
-              this.callbacks.onPingChange(Math.max(1, Math.round(performance.now() - t0)));
+              this.reportPingSample(performance.now() - t0);
             }
             if (typeof data.eventSeq === 'number') {
               this.lastEventSeq = Math.max(this.lastEventSeq, data.eventSeq);
@@ -815,7 +1091,7 @@ export class GameClient {
             }
             if (!this.guestRtcOpen) {
               if (data.state) {
-                this.callbacks.onRoomState(data.state as RoomStatePayload);
+                this.handleIncomingFullState(data.state as RoomStatePayload);
               }
               if (Array.isArray(data.events)) {
                 for (const evt of data.events) {
@@ -841,8 +1117,11 @@ export class GameClient {
       }
 
       if (this.disposed || gen !== this.syncGen || this.mode !== 'guest') return;
-      const hasPending = this.syncUrgent || this.pendingGuestActions.length > 0;
-      const nextDelay = hasPending ? 45 : this.guestRtcOpen ? 4000 : 75;
+      const hasPending =
+        this.syncUrgent ||
+        this.pendingGuestActions.length > 0 ||
+        (!this.guestRtcOpen && this.latestGuestInput !== null);
+      const nextDelay = hasPending ? 25 : this.guestRtcOpen ? 4000 : 40;
       this.syncTimeout = setTimeout(() => void loop(), nextDelay);
     };
 
@@ -910,7 +1189,7 @@ export class GameClient {
       this.lastSignalSeq = data.signalSeq ?? 0;
       this.initGuestWebRTC();
       this.startGuestSyncLoop();
-      if (data.state) this.callbacks.onRoomState(data.state);
+      if (data.state) this.handleIncomingFullState(data.state);
       return { ok: true, code: data.code, state: data.state };
     } catch {
       return { ok: false, error: 'Could not reconnect.' };
@@ -967,6 +1246,7 @@ export class GameClient {
     role: SurvivorRole,
     theme?: LocationTheme
   ): Promise<RoomActionResult> {
+    this.lastJoinedPlayerName = playerName.trim().slice(0, 20) || 'Survivor';
     if (await this.waitForSocketIfConnecting()) {
       return new Promise((resolve) => {
         this.socket!.emit(
@@ -997,6 +1277,7 @@ export class GameClient {
   }
 
   public async createRoom(playerName: string): Promise<RoomActionResult> {
+    this.lastJoinedPlayerName = playerName.trim().slice(0, 20) || 'Survivor';
     if (await this.waitForSocketIfConnecting()) {
       return new Promise((resolve) => {
         this.socket!.emit(
@@ -1043,6 +1324,7 @@ export class GameClient {
   }
 
   public async findMatch(playerName: string): Promise<RoomActionResult> {
+    this.lastJoinedPlayerName = playerName.trim().slice(0, 20) || 'Survivor';
     if (await this.waitForSocketIfConnecting()) {
       return new Promise((resolve) => {
         this.socket!.emit(
@@ -1162,7 +1444,7 @@ export class GameClient {
         };
         this.initGuestWebRTC();
         this.startGuestSyncLoop();
-        this.callbacks.onRoomState(initialState);
+        this.handleIncomingFullState(initialState);
         return { ok: true, code: data.code, state: initialState };
       }
     } catch {
@@ -1171,6 +1453,7 @@ export class GameClient {
   }
 
   public async joinRoom(code: string, playerName: string): Promise<RoomActionResult> {
+    this.lastJoinedPlayerName = playerName.trim().slice(0, 20) || 'Survivor';
     if (await this.waitForSocketIfConnecting()) {
       return new Promise((resolve) => {
         this.socket!.emit(
@@ -1210,7 +1493,7 @@ export class GameClient {
       this.lastSignalSeq = data.signalSeq ?? 0;
       this.initGuestWebRTC();
       this.startGuestSyncLoop();
-      if (data.state) this.callbacks.onRoomState(data.state);
+      if (data.state) this.handleIncomingFullState(data.state);
       return { ok: true, code: data.code, state: data.state };
     } catch {
       return { ok: false, error: 'Network error joining room.' };
@@ -1225,16 +1508,24 @@ export class GameClient {
     this.stopServerlessRoom(true);
   }
 
+  private queueGuestReliable(act: Record<string, unknown>): void {
+    if (!this.sendGuestRtc(act, true)) {
+      this.pendingGuestActions.push(act);
+      this.flushSyncSoon();
+    }
+  }
+
   public selectRole(role: SurvivorRole): void {
+    this.lastSelectedRole = role;
     if (this.useSocketMode && this.socket?.connected) {
       this.socket.emit('select_role', { role });
       return;
     }
     if (this.engine) {
       this.engine.selectRole(this.playerToken, role);
+      if (this.mode === 'host') this.flushSyncSoon();
     } else if (this.mode === 'guest') {
-      const act = { type: 'select_role', playerToken: this.playerToken, role };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      this.queueGuestReliable({ type: 'select_role', playerToken: this.playerToken, role });
     }
   }
 
@@ -1245,6 +1536,7 @@ export class GameClient {
     }
     if (this.engine) {
       this.engine.startRound(this.playerToken, theme);
+      if (this.mode === 'host') this.flushSyncSoon();
     }
   }
 
@@ -1256,8 +1548,7 @@ export class GameClient {
     if (this.engine) {
       this.engine.markClientReady(this.playerToken);
     } else if (this.mode === 'guest') {
-      const act = { type: 'client_ready', playerToken: this.playerToken };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      this.queueGuestReliable({ type: 'client_ready', playerToken: this.playerToken });
     }
   }
 
@@ -1268,12 +1559,13 @@ export class GameClient {
     }
     if (this.engine) {
       this.engine.returnToLobby(this.playerToken);
+      if (this.mode === 'host') this.flushSyncSoon();
     }
   }
 
   public sendInput(input: PlayerInputPayload): void {
     if (this.useSocketMode && this.socket?.connected) {
-      this.socket.emit('player_input', input);
+      this.socket.volatile.emit('player_input', input);
       return;
     }
     if (this.engine) {
@@ -1294,8 +1586,7 @@ export class GameClient {
     if (this.engine) {
       this.engine.handleInteract(this.playerToken);
     } else if (this.mode === 'guest') {
-      const act = { type: 'interact', playerToken: this.playerToken };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      this.queueGuestReliable({ type: 'interact', playerToken: this.playerToken });
     }
   }
 
@@ -1307,8 +1598,7 @@ export class GameClient {
     if (this.engine) {
       this.engine.handleStopInteract(this.playerToken);
     } else if (this.mode === 'guest') {
-      const act = { type: 'stop_interact', playerToken: this.playerToken };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      this.queueGuestReliable({ type: 'stop_interact', playerToken: this.playerToken });
     }
   }
 
@@ -1320,8 +1610,7 @@ export class GameClient {
     if (this.engine) {
       this.engine.handleUseSkill(this.playerToken);
     } else if (this.mode === 'guest') {
-      const act = { type: 'use_skill', playerToken: this.playerToken };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      this.queueGuestReliable({ type: 'use_skill', playerToken: this.playerToken });
     }
   }
 
@@ -1333,11 +1622,7 @@ export class GameClient {
     if (this.engine) {
       this.engine.handleCallForHelp(this.playerToken);
     } else if (this.mode === 'guest') {
-      const act = { type: 'call_help', playerToken: this.playerToken };
-      if (!this.sendGuestRtc(act, true)) {
-        this.pendingGuestActions.push(act);
-        this.flushSyncSoon();
-      }
+      this.queueGuestReliable({ type: 'call_help', playerToken: this.playerToken });
     }
   }
 
@@ -1349,8 +1634,7 @@ export class GameClient {
     if (this.engine) {
       this.engine.handleRepelCreature(this.playerToken);
     } else if (this.mode === 'guest') {
-      const act = { type: 'repel_creature', playerToken: this.playerToken };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      this.queueGuestReliable({ type: 'repel_creature', playerToken: this.playerToken });
     }
   }
 
@@ -1362,8 +1646,7 @@ export class GameClient {
     if (this.engine) {
       this.engine.handleSkillCheck(this.playerToken, outcome);
     } else if (this.mode === 'guest') {
-      const act = { type: 'skill_check', playerToken: this.playerToken, outcome };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      this.queueGuestReliable({ type: 'skill_check', playerToken: this.playerToken, outcome });
     }
   }
 
@@ -1375,8 +1658,7 @@ export class GameClient {
     if (this.engine) {
       this.engine.handleFlashlightBlind(this.playerToken);
     } else if (this.mode === 'guest') {
-      const act = { type: 'flashlight_blind', playerToken: this.playerToken };
-      if (!this.sendGuestRtc(act, true)) this.pendingGuestActions.push(act);
+      this.queueGuestReliable({ type: 'flashlight_blind', playerToken: this.playerToken });
     }
   }
 

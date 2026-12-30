@@ -23,6 +23,9 @@ import {
   Pause,
   Wifi,
   Megaphone,
+  Maximize2,
+  X,
+  Map as MapIcon,
 } from 'lucide-react';
 import { GeneratedMap, LocationTheme, RoomStatePayload, SkillCheckOutcome } from '@shared/types';
 import { SURVIVOR_ROLES } from '@shared/roles';
@@ -31,6 +34,7 @@ import { worldToGrid } from '@shared/mapGenerator';
 import { soundEngine } from '../audio/SoundEngine';
 import { createMonsterFaceTexture } from '../game/ProceduralTextures';
 import type { PlayerVitals } from '../game/HorrorScene';
+import type { DeviceTier } from '../utils/deviceLayout';
 
 let cachedEntityFaceUrl: string | null = null;
 function getEntityFaceDataUrl(): string {
@@ -59,6 +63,10 @@ interface GameHUDProps {
   isPointerLocked: boolean;
   bannerMessage: string | null;
   isMobile: boolean;
+  deviceTier?: DeviceTier;
+  minimapOpen?: boolean;
+  onToggleMinimap?: () => void;
+  onCloseMinimap?: () => void;
   pingMs: number | null;
   activeVerse: BibleVerse | null;
   verseMatchedCount: number;
@@ -149,7 +157,7 @@ const SingleHeartIcon: React.FC<{ hearts: number; size?: number }> = ({ hearts, 
   );
 };
 
-/** Frosted circular radar mini-map with Role-Colored Teammates, Shrines, Chairs, Gates & Spotted Entity */
+/** Frosted circular radar mini-map — tap on Mobile/iPad or press [M] on PC to open Full Map! */
 const CircularRadar: React.FC<{
   map: GeneratedMap | null;
   room: RoomStatePayload;
@@ -159,19 +167,23 @@ const CircularRadar: React.FC<{
   playerYaw: number;
   fill: string;
   stroke: string;
-  compact?: boolean;
-}> = ({ map, room, localId, playerX, playerZ, playerYaw, fill, stroke, compact = false }) => {
+  deviceTier: DeviceTier;
+  onOpenMap?: () => void;
+}> = ({ map, room, localId, playerX, playerZ, playerYaw, fill, stroke, deviceTier, onOpenMap }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const bgCacheRef = useRef<{ seed: number; canvas: HTMLCanvasElement } | null>(null);
+  const bgCacheRef = useRef<{ seed: number; size: number; canvas: HTMLCanvasElement } | null>(null);
   const lastDrawRef = useRef({ x: -999, z: -999, yaw: -999, t: 0 });
+
+  const isHiRes = deviceTier === 'tablet' || deviceTier === 'desktop';
+  const canvasPx = isHiRes ? 232 : 136;
 
   useEffect(() => {
     const now = performance.now();
     const prev = lastDrawRef.current;
     if (
-      now - prev.t < (compact ? 240 : 120) &&
-      Math.hypot(playerX - prev.x, playerZ - prev.z) < 0.45 &&
-      Math.abs(playerYaw - prev.yaw) < 0.12
+      now - prev.t < (isHiRes ? 100 : 180) &&
+      Math.hypot(playerX - prev.x, playerZ - prev.z) < 0.4 &&
+      Math.abs(playerYaw - prev.yaw) < 0.1
     ) {
       return;
     }
@@ -182,38 +194,39 @@ const CircularRadar: React.FC<{
     if (!ctx) return;
 
     const size = canvas.width;
-    const pad = 10;
+    const s = size / 116;
+    const pad = 10 * s;
     const cellW = (size - pad * 2) / map.gridWidth;
     const cellH = (size - pad * 2) / map.gridHeight;
 
     // Pre-render the static map layout ONCE onto an offscreen canvas (eliminates 2,500+ draw calls/sec on mobile!)
-    if (!bgCacheRef.current || bgCacheRef.current.seed !== map.seed) {
+    if (!bgCacheRef.current || bgCacheRef.current.seed !== map.seed || bgCacheRef.current.size !== size) {
       const off = document.createElement('canvas');
       off.width = size;
       off.height = size;
       const octx = off.getContext('2d');
       if (octx) {
-        const bg = octx.createRadialGradient(size / 2, size / 2, 10, size / 2, size / 2, size / 2);
-        bg.addColorStop(0, 'rgba(36, 46, 56, 0.52)');
-        bg.addColorStop(1, 'rgba(10, 14, 18, 0.72)');
+        const bg = octx.createRadialGradient(size / 2, size / 2, 10 * s, size / 2, size / 2, size / 2);
+        bg.addColorStop(0, 'rgba(36, 46, 56, 0.56)');
+        bg.addColorStop(1, 'rgba(10, 14, 18, 0.78)');
         octx.fillStyle = bg;
         octx.fillRect(0, 0, size, size);
 
         octx.fillStyle = fill;
         octx.strokeStyle = stroke;
-        octx.lineWidth = 0.4;
+        octx.lineWidth = 0.45 * s;
         for (let gz = 0; gz < map.gridHeight; gz++) {
           for (let gx = 0; gx < map.gridWidth; gx++) {
             if (map.grid[gz][gx] !== 'wall') {
               octx.fillRect(pad + gx * cellW, pad + gz * cellH, cellW + 0.5, cellH + 0.5);
-              if (!compact) {
+              if (isHiRes) {
                 octx.strokeRect(pad + gx * cellW, pad + gz * cellH, cellW, cellH);
               }
             }
           }
         }
       }
-      bgCacheRef.current = { seed: map.seed, canvas: off };
+      bgCacheRef.current = { seed: map.seed, size, canvas: off };
     }
 
     ctx.clearRect(0, 0, size, size);
@@ -229,7 +242,7 @@ const CircularRadar: React.FC<{
       const pt = toPx(sh.x, sh.z);
       ctx.fillStyle = sh.completed ? '#34d399' : sh.progress > 0 ? '#fbbf24' : '#cbd5e1';
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 2.3, 0, Math.PI * 2);
+      ctx.arc(pt.x, pt.y, 2.4 * s, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -237,7 +250,20 @@ const CircularRadar: React.FC<{
     for (const gate of room.exitGates) {
       const pt = toPx(gate.x, gate.z);
       ctx.fillStyle = gate.isOpen ? '#34d399' : room.gatesPowered ? '#f59e0b' : '#71717a';
-      ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6);
+      ctx.fillRect(pt.x - 3 * s, pt.y - 3 * s, 6 * s, 6 * s);
+    }
+
+    // Secret Hatch (when revealed)
+    if (room.hatch?.revealed || room.hatch?.isOpen) {
+      const hpt = toPx(room.hatch.x, room.hatch.z);
+      ctx.fillStyle = room.hatch.isOpen ? '#34d399' : '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(hpt.x, hpt.y - 3.6 * s);
+      ctx.lineTo(hpt.x + 3.6 * s, hpt.y);
+      ctx.lineTo(hpt.x, hpt.y + 3.6 * s);
+      ctx.lineTo(hpt.x - 3.6 * s, hpt.y);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // Teammates rendered in their exact Role Color (pulsing red ring if Downed or Chaired!)
@@ -247,28 +273,28 @@ const CircularRadar: React.FC<{
       const urgent = p.status === 'downed' || p.status === 'chaired';
       if (urgent) {
         ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.6 * s;
         ctx.beginPath();
-        ctx.arc(ppt.x, ppt.y, 4.8, 0, Math.PI * 2);
+        ctx.arc(ppt.x, ppt.y, 4.9 * s, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.fillStyle = urgent ? '#ef4444' : SURVIVOR_ROLES[p.role].color;
       ctx.beginPath();
-      ctx.arc(ppt.x, ppt.y, 2.9, 0, Math.PI * 2);
+      ctx.arc(ppt.x, ppt.y, 3.0 * s, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // Entity Red Dot (visible whenever any survivor spots the Entity!)
     if (room.creature.revealTimer > 0) {
       const cpt = toPx(room.creature.x, room.creature.z);
-      ctx.strokeStyle = 'rgba(239, 68, 68, 0.75)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.78)';
+      ctx.lineWidth = 1.6 * s;
       ctx.beginPath();
-      ctx.arc(cpt.x, cpt.y, 5.5, 0, Math.PI * 2);
+      ctx.arc(cpt.x, cpt.y, 5.6 * s, 0, Math.PI * 2);
       ctx.stroke();
       ctx.fillStyle = '#ff1e2d';
       ctx.beginPath();
-      ctx.arc(cpt.x, cpt.y, 3.6, 0, Math.PI * 2);
+      ctx.arc(cpt.x, cpt.y, 3.7 * s, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -278,35 +304,401 @@ const CircularRadar: React.FC<{
     ctx.translate(me.x, me.y);
     ctx.rotate(-playerYaw);
 
-    const cone = ctx.createRadialGradient(0, 0, 1, 0, -14, 24);
-    cone.addColorStop(0, 'rgba(255,255,255,0.45)');
+    const cone = ctx.createRadialGradient(0, 0, 1 * s, 0, -14 * s, 24 * s);
+    cone.addColorStop(0, 'rgba(255,255,255,0.48)');
     cone.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = cone;
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(-14, -26);
-    ctx.lineTo(14, -26);
+    ctx.lineTo(-14 * s, -26 * s);
+    ctx.lineTo(14 * s, -26 * s);
     ctx.closePath();
     ctx.fill();
 
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.moveTo(0, -5);
-    ctx.lineTo(3.5, 4);
-    ctx.lineTo(0, 2);
-    ctx.lineTo(-3.5, 4);
+    ctx.moveTo(0, -5.2 * s);
+    ctx.lineTo(3.6 * s, 4 * s);
+    ctx.lineTo(0, 2 * s);
+    ctx.lineTo(-3.6 * s, 4 * s);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
+  }, [map, room, localId, playerX, playerZ, playerYaw, fill, stroke, isHiRes, canvasPx]);
+
+  const sizeClass =
+    deviceTier === 'phone_sm'
+      ? 'w-[58px] h-[58px]'
+      : deviceTier === 'phone'
+      ? 'w-[70px] h-[70px]'
+      : deviceTier === 'tablet'
+      ? 'w-[116px] h-[116px]'
+      : 'w-28 h-28 xl:w-32 xl:h-32';
+
+  return (
+    <button
+      type="button"
+      onTouchStart={(e) => {
+        e.stopPropagation();
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenMap?.();
+      }}
+      title={deviceTier === 'desktop' ? 'Open Full Map [M]' : 'Tap to Open Full Map'}
+      aria-label="Open Full Map"
+      className={`pointer-events-auto relative rounded-full overflow-hidden border border-white/30 hover:border-amber-300/80 shadow-[0_0_20px_rgba(0,0,0,0.72)] bg-black/80 cursor-pointer transition active:scale-95 touch-manipulation ${sizeClass}`}
+    >
+      <canvas ref={canvasRef} width={canvasPx} height={canvasPx} className="w-full h-full block" />
+      <span
+        className={`absolute bottom-1 right-1/2 translate-x-1/2 rounded-full bg-black/80 border border-white/25 text-zinc-200 font-mono-hud font-bold flex items-center justify-center pointer-events-none ${
+          deviceTier === 'tablet'
+            ? 'px-1.5 py-0.5 text-[9px] gap-0.5'
+            : deviceTier === 'desktop'
+            ? 'px-1.5 py-0.5 text-[9px]'
+            : 'px-1 py-0.5 text-[7px]'
+        }`}
+      >
+        {deviceTier === 'desktop' ? (
+          '[M]'
+        ) : (
+          <Maximize2 className={deviceTier === 'tablet' ? 'w-3 h-3' : 'w-2 h-2'} />
+        )}
+      </span>
+    </button>
+  );
+};
+
+/** Full-Screen / Enlarged Tactical Map Overlay (PC: [M], Mobile/iPad: tap mini-map) */
+const ExpandedMapOverlay: React.FC<{
+  map: GeneratedMap | null;
+  room: RoomStatePayload;
+  localId: string;
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  title: string;
+  accentClass: string;
+  fill: string;
+  stroke: string;
+  isMobile: boolean;
+  isTablet: boolean;
+  onClose: () => void;
+}> = ({
+  map,
+  room,
+  localId,
+  playerX,
+  playerZ,
+  playerYaw,
+  title,
+  accentClass,
+  fill,
+  stroke,
+  isMobile,
+  isTablet,
+  onClose,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgCacheRef = useRef<{ seed: number; canvas: HTMLCanvasElement } | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !map) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const size = canvas.width; // 560x560 crisp high-res canvas
+    const pad = 24;
+    const cellW = (size - pad * 2) / map.gridWidth;
+    const cellH = (size - pad * 2) / map.gridHeight;
+
+    if (!bgCacheRef.current || bgCacheRef.current.seed !== map.seed) {
+      const off = document.createElement('canvas');
+      off.width = size;
+      off.height = size;
+      const octx = off.getContext('2d');
+      if (octx) {
+        const bg = octx.createRadialGradient(size / 2, size / 2, 30, size / 2, size / 2, size * 0.65);
+        bg.addColorStop(0, 'rgba(28, 35, 44, 0.94)');
+        bg.addColorStop(1, 'rgba(8, 10, 14, 0.98)');
+        octx.fillStyle = bg;
+        octx.fillRect(0, 0, size, size);
+
+        // Subtle tactical grid lines
+        octx.strokeStyle = 'rgba(255,255,255,0.035)';
+        octx.lineWidth = 1;
+        for (let i = 0; i <= 8; i++) {
+          const p = pad + ((size - pad * 2) * i) / 8;
+          octx.beginPath();
+          octx.moveTo(p, pad);
+          octx.lineTo(p, size - pad);
+          octx.stroke();
+          octx.beginPath();
+          octx.moveTo(pad, p);
+          octx.lineTo(size - pad, p);
+          octx.stroke();
+        }
+
+        // Walkable floor rooms & corridors
+        octx.fillStyle = fill;
+        octx.strokeStyle = stroke;
+        octx.lineWidth = 0.85;
+        for (let gz = 0; gz < map.gridHeight; gz++) {
+          for (let gx = 0; gx < map.gridWidth; gx++) {
+            if (map.grid[gz][gx] !== 'wall') {
+              octx.fillRect(pad + gx * cellW, pad + gz * cellH, cellW + 0.6, cellH + 0.6);
+              octx.strokeRect(pad + gx * cellW, pad + gz * cellH, cellW, cellH);
+            }
+          }
+        }
+      }
+      bgCacheRef.current = { seed: map.seed, canvas: off };
+    }
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.drawImage(bgCacheRef.current.canvas, 0, 0);
+
+    const toPx = (wx: number, wz: number) => {
+      const g = worldToGrid(wx, wz);
+      return { x: pad + (g.gx + 0.5) * cellW, y: pad + (g.gz + 0.5) * cellH };
+    };
+
+    // Cursed Shrines with completion glow & live % progress
+    for (const sh of room.shrines) {
+      const pt = toPx(sh.x, sh.z);
+      const color = sh.completed ? '#34d399' : sh.progress > 0 ? '#fbbf24' : '#e2e8f0';
+      ctx.fillStyle = sh.completed
+        ? 'rgba(52, 211, 153, 0.24)'
+        : sh.progress > 0
+        ? 'rgba(251, 191, 36, 0.28)'
+        : 'rgba(226, 232, 240, 0.16)';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (!sh.completed && sh.progress > 0) {
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(
+          pt.x,
+          pt.y,
+          10.5,
+          -Math.PI / 2,
+          -Math.PI / 2 + (Math.min(100, sh.progress) / 100) * Math.PI * 2
+        );
+        ctx.stroke();
+
+        ctx.font = 'bold 11px JetBrains Mono, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fde68a';
+        ctx.fillText(`${Math.round(sh.progress)}%`, pt.x, pt.y - 14);
+      }
+    }
+
+    // Dual Exit Gates
+    room.exitGates.forEach((gate, idx) => {
+      const pt = toPx(gate.x, gate.z);
+      const gColor = gate.isOpen ? '#34d399' : room.gatesPowered ? '#f59e0b' : '#71717a';
+      ctx.fillStyle = gColor;
+      ctx.strokeStyle = '#09090b';
+      ctx.lineWidth = 2;
+      ctx.fillRect(pt.x - 8, pt.y - 8, 16, 16);
+      ctx.strokeRect(pt.x - 8, pt.y - 8, 16, 16);
+      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`EXIT ${idx + 1}`, pt.x, pt.y - 12);
+    });
+
+    // Secret Escape Hatch (when revealed/open)
+    if (room.hatch?.revealed || room.hatch?.isOpen) {
+      const hpt = toPx(room.hatch.x, room.hatch.z);
+      ctx.fillStyle = room.hatch.isOpen ? '#34d399' : '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(hpt.x, hpt.y - 10);
+      ctx.lineTo(hpt.x + 10, hpt.y);
+      ctx.lineTo(hpt.x, hpt.y + 10);
+      ctx.lineTo(hpt.x - 10, hpt.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#a5f3fc';
+      ctx.fillText('HATCH', hpt.x, hpt.y - 13);
+    }
+
+    // Teammates with Role Colors, Name Tags & Urgent Downed/Chaired Rings
+    for (const p of room.players) {
+      if (p.id === localId || p.status === 'eliminated' || p.status === 'escaped') continue;
+      const ppt = toPx(p.x, p.z);
+      const urgent = p.status === 'downed' || p.status === 'chaired';
+      const roleColor = SURVIVOR_ROLES[p.role].color;
+      if (urgent) {
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(ppt.x, ppt.y, 13, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = urgent ? '#ef4444' : roleColor;
+      ctx.strokeStyle = '#09090b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(ppt.x, ppt.y, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const label = p.name.replace(' [AI]', '').slice(0, 12);
+      ctx.font = 'bold 11px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.fillText(label, ppt.x + 1, ppt.y + 20);
+      ctx.fillStyle = urgent ? '#fca5a5' : '#f4f4f5';
+      ctx.fillText(label, ppt.x, ppt.y + 19);
+    }
+
+    // Spotted Entity Marker
+    if (room.creature.revealTimer > 0) {
+      const cpt = toPx(room.creature.x, room.creature.z);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.28)';
+      ctx.beginPath();
+      ctx.arc(cpt.x, cpt.y, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(cpt.x, cpt.y, 13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#ff1e2d';
+      ctx.beginPath();
+      ctx.arc(cpt.x, cpt.y, 8, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.font = 'bold 11px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fecaca';
+      ctx.fillText('ENTITY', cpt.x, cpt.y - 18);
+    }
+
+    // Local Player (You) — bright vision cone + directional arrow
+    const me = toPx(playerX, playerZ);
+    ctx.save();
+    ctx.translate(me.x, me.y);
+    ctx.rotate(-playerYaw);
+
+    const cone = ctx.createRadialGradient(0, 0, 3, 0, -40, 72);
+    cone.addColorStop(0, 'rgba(255,255,255,0.52)');
+    cone.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = cone;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-36, -74);
+    ctx.lineTo(36, -74);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 2.5;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(0, -13);
+    ctx.lineTo(9.5, 10);
+    ctx.lineTo(0, 5);
+    ctx.lineTo(-9.5, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }, [map, room, localId, playerX, playerZ, playerYaw, fill, stroke]);
+
+  const shrinesRemaining = Math.max(0, room.shrinesRequired - room.shrinesCompleted);
 
   return (
     <div
-      className={`relative rounded-full overflow-hidden border border-white/25 shadow-[0_0_20px_rgba(0,0,0,0.65)] bg-black/75 ${
-        compact ? 'w-[62px] h-[62px]' : 'w-24 h-24 sm:w-28 sm:h-28'
-      }`}
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/72 backdrop-blur-xs pointer-events-auto p-2 sm:p-4"
+      onTouchStart={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
     >
-      <canvas ref={canvasRef} width={116} height={116} className="w-full h-full" />
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`relative flex flex-col items-center rounded-2xl bg-zinc-950/95 border border-white/25 shadow-[0_0_60px_rgba(0,0,0,0.95)] overflow-hidden ${
+          isMobile && !isTablet ? 'p-2.5 max-h-[94dvh] max-w-[94vw]' : 'p-4 max-h-[90dvh] max-w-[92vw]'
+        }`}
+      >
+        {/* Header */}
+        <div className="w-full flex items-center justify-between gap-3 mb-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <MapIcon className={`${isTablet || !isMobile ? 'w-4 h-4' : 'w-3.5 h-3.5'} text-amber-300 shrink-0`} />
+            <span
+              className={`font-horror font-bold tracking-wider truncate ${accentClass} ${
+                isTablet || !isMobile ? 'text-sm sm:text-base' : 'text-xs'
+              }`}
+            >
+              {title}
+            </span>
+            <span className="font-mono-hud text-[10px] sm:text-xs text-zinc-400 whitespace-nowrap">
+              &bull; {room.gatesPowered ? 'Gates Powered' : `${shrinesRemaining} Shrine(s) Left`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className={`inline-flex items-center gap-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-mono-hud font-bold uppercase cursor-pointer touch-manipulation active:scale-95 ${
+              isTablet || !isMobile ? 'px-3 py-1.5 text-xs' : 'px-2 py-1 text-[10px]'
+            }`}
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>{isMobile ? 'Close' : '[M] Close'}</span>
+          </button>
+        </div>
+
+        {/* High-Res Live Map Canvas */}
+        <div
+          className="relative rounded-xl overflow-hidden border border-white/20 bg-black"
+          style={{
+            width: isMobile && !isTablet ? 'min(68dvh, 78vw)' : isTablet ? 'min(70dvh, 580px)' : 'min(70dvh, 560px)',
+            height: isMobile && !isTablet ? 'min(68dvh, 78vw)' : isTablet ? 'min(70dvh, 580px)' : 'min(70dvh, 560px)',
+          }}
+        >
+          <canvas ref={canvasRef} width={560} height={560} className="w-full h-full block" />
+        </div>
+
+        {/* Compact Legend */}
+        <div
+          className={`w-full flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-2 font-mono-hud text-zinc-300 ${
+            isTablet || !isMobile ? 'text-[11px]' : 'text-[9px]'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-white inline-block" /> You
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block" /> Allies
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-slate-200 inline-block" /> Shrine
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block" /> Cleansed
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 bg-amber-400 inline-block" /> Exit Gate
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block" /> Entity
+          </span>
+        </div>
+      </div>
     </div>
   );
 };
@@ -321,6 +713,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   isPointerLocked,
   bannerMessage,
   isMobile,
+  deviceTier = isMobile ? 'phone' : 'desktop',
+  minimapOpen = false,
+  onToggleMinimap,
+  onCloseMinimap,
   pingMs,
   activeVerse,
   verseMatchedCount,
@@ -352,6 +748,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onOpenSettings,
   onQuitGame,
 }) => {
+  const isTablet = deviceTier === 'tablet';
+  const isSmallPhone = deviceTier === 'phone_sm';
   const local = room.players.find((p) => p.id === localId);
   const roleInfo = local ? SURVIVOR_ROLES[local.role] : SURVIVOR_ROLES.decoder;
   const meta = LOCATION_META[room.theme] || LOCATION_META.hospital;
@@ -445,6 +843,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     if (isMobile) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.code === 'Escape' && !e.repeat && countdownNum <= 0) {
+        if (minimapOpen) {
+          onCloseMinimap?.();
+          return;
+        }
         if (!document.pointerLockElement) {
           setDesktopPauseOpen((prev) => !prev);
         }
@@ -452,7 +854,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [isMobile, countdownNum]);
+  }, [isMobile, countdownNum, minimapOpen, onCloseMinimap]);
 
   // 4s cooldown tick for the Blood Chair "NEED HELP!" distress button
   useEffect(() => {
@@ -790,7 +1192,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       onToggleMobileRun(false);
       onToggleMobileCrouch(false);
     }
-  }, [isMobile, canMove, localStatus, mobilePauseOpen, timeUpJumpscare]);
+  }, [isMobile, canMove, localStatus, mobilePauseOpen, minimapOpen, timeUpJumpscare]);
 
   // Global mobile touch-end/cancel/blur failsafe so OS gesture interruptions NEVER leave joystick or camera wedged!
   useEffect(() => {
@@ -862,7 +1264,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     if (!t) return;
     const dx = t.clientX - joyCenter.current.x;
     const dy = t.clientY - joyCenter.current.y;
-    const maxR = 38;
+    const maxR = isTablet ? 56 : isSmallPhone ? 34 : 40;
     const dist = Math.hypot(dx, dy);
     const clamped = dist > maxR ? maxR / dist : 1;
     const ox = dx * clamped;
@@ -1023,24 +1425,41 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* ==================== TOP BAR ==================== */}
       <div
-        className={`relative z-20 safe-area-hud flex items-start justify-between gap-1.5 ${
-          isMobile ? 'px-2 pt-1' : 'px-4 sm:px-6 pt-3 gap-3'
+        className={`relative z-20 safe-area-hud flex items-start justify-between ${
+          !isMobile
+            ? 'px-4 sm:px-6 pt-3 gap-3'
+            : isTablet
+            ? 'px-5 pt-3 gap-3'
+            : 'px-2 pt-1 gap-1.5'
         }`}
       >
-        {/* TOP-LEFT: Circular Mini-Map Radar + Mobile Pause Button */}
-        <div className="flex flex-col items-start gap-0.5 shrink-0">
+        {/* TOP-LEFT: Circular Mini-Map Radar (Tap to Expand / [M] on PC) + Menu Button */}
+        <div className={`flex flex-col items-start shrink-0 ${isTablet || !isMobile ? 'gap-1.5' : 'gap-0.5'}`}>
           <div
-            className={`flex items-center gap-1 font-mono-hud text-zinc-300/90 ${
-              isMobile ? 'text-[8px]' : 'text-[10px] gap-2 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]'
+            className={`flex items-center font-mono-hud text-zinc-300/90 ${
+              !isMobile
+                ? 'text-[10px] gap-2 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]'
+                : isTablet
+                ? 'text-xs gap-2.5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]'
+                : isSmallPhone
+                ? 'text-[7.5px] gap-1'
+                : 'text-[8.5px] gap-1.5'
             }`}
           >
             {isMobile ? (
               <button
                 type="button"
+                onTouchStart={(e) => e.stopPropagation()}
                 onClick={() => setMobilePauseOpen(true)}
-                className="pointer-events-auto inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/75 border border-white/25 text-zinc-100 text-[8px] font-bold uppercase cursor-pointer active:scale-95"
+                className={`pointer-events-auto inline-flex items-center rounded bg-black/75 border border-white/25 text-zinc-100 font-bold uppercase cursor-pointer active:scale-95 touch-manipulation ${
+                  isTablet
+                    ? 'gap-1.5 px-3 py-1.5 text-xs rounded-lg'
+                    : isSmallPhone
+                    ? 'gap-0.5 px-1.5 py-0.5 text-[7.5px]'
+                    : 'gap-1 px-2 py-0.5 text-[8.5px]'
+                }`}
               >
-                <Pause className="w-2 h-2" /> Menu
+                <Pause className={isTablet ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} /> Menu
               </button>
             ) : (
               <button
@@ -1051,11 +1470,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 [ESC] Menu
               </button>
             )}
-            <span className={`font-bold tracking-wider truncate max-w-[78px] sm:max-w-none ${meta.accent}`}>
+            <span
+              className={`font-bold tracking-wider truncate ${
+                isTablet || !isMobile ? 'max-w-none' : isSmallPhone ? 'max-w-[70px]' : 'max-w-[92px]'
+              } ${meta.accent}`}
+            >
               {meta.title}
             </span>
             <span className="inline-flex items-center gap-0.5 text-zinc-200">
-              <Clock className="w-2 h-2 sm:w-3 sm:h-3 text-red-400" />
+              <Clock className={isTablet || !isMobile ? 'w-3.5 h-3.5 text-red-400' : 'w-2.5 h-2.5 text-red-400'} />
               {timeStr}
             </span>
             {pingMs !== null && (
@@ -1068,7 +1491,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     : 'text-red-400'
                 }`}
               >
-                <Wifi className="w-2 h-2 sm:w-3 sm:h-3" />
+                <Wifi className={isTablet || !isMobile ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} />
                 {pingMs}ms
               </span>
             )}
@@ -1082,24 +1505,33 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             playerYaw={local?.yaw ?? 0}
             fill={meta.radarFill}
             stroke={meta.radarBorder}
-            compact={isMobile}
+            deviceTier={deviceTier}
+            onOpenMap={onToggleMinimap}
           />
         </div>
 
         {/* TOP-CENTER: Clean Objective, Status Pills & Notification Banner directly below Shrine Info */}
         <div
-          className={`flex flex-col items-center text-center flex-1 min-w-0 max-w-[56%] sm:max-w-[46%] ${
-            isMobile ? 'pt-0 gap-0.5' : 'pt-1 gap-1.5 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]'
+          className={`flex flex-col items-center text-center flex-1 min-w-0 max-w-[54%] sm:max-w-[46%] ${
+            isTablet || !isMobile
+              ? 'pt-1 gap-1.5 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]'
+              : 'pt-0 gap-0.5'
           }`}
         >
           <div
-            className={`flex items-center gap-1 rounded-full bg-black/80 border border-white/15 font-semibold text-zinc-100 whitespace-nowrap ${
-              isMobile ? 'px-2 py-0.5 text-[8.5px]' : 'px-3.5 py-1 text-xs sm:text-sm gap-2.5'
+            className={`flex items-center rounded-full bg-black/80 border border-white/15 font-semibold text-zinc-100 whitespace-nowrap ${
+              !isMobile
+                ? 'px-3.5 py-1 text-xs sm:text-sm gap-2.5'
+                : isTablet
+                ? 'px-4 py-1.5 text-sm gap-2'
+                : isSmallPhone
+                ? 'px-2 py-0.5 text-[8px] gap-1'
+                : 'px-2.5 py-0.5 text-[9px] gap-1.5'
             }`}
           >
             <span
               className={`rounded-full shadow-[0_0_10px_currentColor] shrink-0 ${
-                isMobile ? 'w-2 h-2' : 'w-2.5 h-2.5'
+                isTablet || !isMobile ? 'w-2.5 h-2.5' : 'w-2 h-2'
               } ${
                 anyGateOpen || room.hatch?.isOpen
                   ? 'bg-emerald-400 text-emerald-400'
@@ -1120,7 +1552,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-1.5">
-            {/* Desktop Mic Pill stays top-center; Mobile Mic Pill moves to Left-Center edge! */}
+            {/* Desktop Mic Pill stays top-center; Mobile/iPad Mic Pill sits on Left-Center edge! */}
             {!isMobile && (
               <button
                 type="button"
@@ -1154,11 +1586,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {room.creature.revealTimer > 0 && (
               <span
                 className={`inline-flex items-center gap-1 rounded-full bg-red-950/90 border border-red-500/85 text-red-200 font-bold uppercase tracking-wider animate-pulse ${
-                  isMobile ? 'px-2 py-0.5 text-[8px]' : 'px-2.5 py-0.5 text-[10px]'
+                  isTablet || !isMobile ? 'px-3 py-0.5 text-[11px]' : 'px-2 py-0.5 text-[8px]'
                 }`}
               >
-                <AlertTriangle className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-red-400" />
-                {isMobile
+                <AlertTriangle className={isTablet || !isMobile ? 'w-3.5 h-3.5 text-red-400' : 'w-2.5 h-2.5 text-red-400'} />
+                {isMobile && !isTablet
                   ? `Entity (${Math.ceil(room.creature.revealTimer)}s)`
                   : `Entity Location Revealed (${Math.ceil(room.creature.revealTimer)}s)`}
               </span>
@@ -1170,7 +1602,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div
               key={bannerMessage}
               className={`animate-banner-in mt-0.5 bg-[#12090a]/92 border-l-2 border-r-2 border-red-600 text-zinc-100 font-semibold tracking-[0.1em] uppercase shadow-2xl text-center max-w-full truncate ${
-                isMobile ? 'px-2.5 py-0.5 text-[8.5px]' : 'px-4 py-1 text-xs sm:text-sm'
+                isTablet || !isMobile ? 'px-4 py-1 text-xs sm:text-sm' : 'px-2.5 py-0.5 text-[8.5px]'
               }`}
             >
               {bannerMessage}
@@ -1178,26 +1610,43 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
         </div>
 
-        {/* TOP-RIGHT: 4-Survivor Squad Portraits + (Mobile) Vitals Strip directly underneath! */}
+        {/* TOP-RIGHT: 4-Survivor Squad Portraits + (Mobile/iPad) Vitals Strip directly underneath! */}
         <div
           className={`flex flex-col items-end shrink-0 ${
-            isMobile ? 'gap-0.5' : 'gap-1 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]'
+            isTablet || !isMobile ? 'gap-1.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]' : 'gap-0.5'
           }`}
         >
-          <div className={`flex items-start ${isMobile ? 'gap-0.5' : 'gap-2 sm:gap-3'}`}>
+          <div
+            className={`flex items-start ${
+              !isMobile ? 'gap-2 sm:gap-3' : isTablet ? 'gap-2' : 'gap-0.5'
+            }`}
+          >
             {room.players.slice(0, 4).map((p) => {
               const pRole = SURVIVOR_ROLES[p.role];
               const isSpeaking = speakingIds.includes(p.id);
+              const showFullPortrait = !isMobile || isTablet;
               return (
                 <div
                   key={p.id}
                   className={`flex flex-col items-center text-center ${
-                    isMobile ? 'w-8' : 'w-14 sm:w-16'
+                    !isMobile
+                      ? 'w-14 sm:w-16'
+                      : isTablet
+                      ? 'w-14'
+                      : isSmallPhone
+                      ? 'w-7'
+                      : 'w-8'
                   }`}
                 >
                   <div
                     className={`relative rounded-full flex items-center justify-center border-2 ${
-                      isMobile ? 'w-6 h-6 bg-zinc-900/85' : 'w-9 h-9 sm:w-11 sm:h-11 bg-zinc-900/85'
+                      !isMobile
+                        ? 'w-9 h-9 sm:w-11 sm:h-11 bg-zinc-900/85'
+                        : isTablet
+                        ? 'w-11 h-11 bg-zinc-900/85'
+                        : isSmallPhone
+                        ? 'w-5.5 h-5.5 bg-zinc-900/85'
+                        : 'w-6.5 h-6.5 bg-zinc-900/85'
                     } ${
                       p.status === 'eliminated'
                         ? 'bg-red-950/80 border-red-700 text-red-500'
@@ -1212,19 +1661,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     }
                   >
                     {p.status === 'eliminated' ? (
-                      <Skull className={isMobile ? 'w-3 h-3' : 'w-5 h-5'} />
+                      <Skull className={showFullPortrait ? 'w-5 h-5' : 'w-3 h-3'} />
                     ) : p.status === 'chaired' ? (
-                      <span className={`font-mono-hud font-bold text-red-300 ${isMobile ? 'text-[7.5px]' : 'text-xs'}`}>
+                      <span className={`font-mono-hud font-bold text-red-300 ${showFullPortrait ? 'text-xs' : 'text-[7.5px]'}`}>
                         {Math.ceil(p.chairTimer)}s
                       </span>
                     ) : p.status === 'downed' ? (
-                      <span className={`font-mono-hud font-bold text-red-300 ${isMobile ? 'text-[6px]' : 'text-[10px]'}`}>
+                      <span className={`font-mono-hud font-bold text-red-300 ${showFullPortrait ? 'text-[10px]' : 'text-[6px]'}`}>
                         DOWN
                       </span>
                     ) : p.status === 'escaped' ? (
-                      <ShieldCheck className={isMobile ? 'w-3 h-3' : 'w-5 h-5'} />
+                      <ShieldCheck className={showFullPortrait ? 'w-5 h-5' : 'w-3 h-3'} />
                     ) : (
-                      <User className={isMobile ? 'w-3 h-3' : 'w-5 h-5'} style={{ color: pRole.color }} />
+                      <User className={showFullPortrait ? 'w-5 h-5' : 'w-3 h-3'} style={{ color: pRole.color }} />
                     )}
 
                     {p.isBot && (
@@ -1241,12 +1690,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
                   <span
                     className={`mt-0.5 font-semibold text-zinc-100 truncate w-full ${
-                      isMobile ? 'text-[7px] leading-tight' : 'text-[10px] mt-1'
+                      showFullPortrait ? 'text-[10px] mt-1' : 'text-[7px] leading-tight'
                     }`}
                   >
                     {p.name.replace(' [AI]', '')}
                   </span>
-                  {!isMobile && (
+                  {showFullPortrait && (
                     <span
                       className="text-[8px] font-bold uppercase tracking-wider"
                       style={{ color: pRole.color }}
@@ -1257,7 +1706,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
                   {(p.status === 'alive' || p.status === 'downed') && (
                     <div className="mt-0.5 flex items-center justify-center">
-                      <SingleHeartIcon hearts={p.hearts} size={isMobile ? 9 : 14} />
+                      <SingleHeartIcon hearts={p.hearts} size={showFullPortrait ? 14 : 9} />
                     </div>
                   )}
                 </div>
@@ -1265,13 +1714,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             })}
           </div>
 
-          {/* MOBILE VITALS STRIP: Heart, Heartbeat (QUIET/CLOSE/RUN!), Stamina & Water/Mud directly BELOW Player Status! */}
+          {/* MOBILE & IPAD VITALS STRIP: Heart, Heartbeat (QUIET/CLOSE/RUN!), Stamina & Water/Mud directly BELOW Player Status! */}
           {isMobile && local && canMove && (
-            <div className="flex flex-wrap items-center justify-end gap-1 mt-0.5 pointer-events-none">
-              <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-black/75 border border-white/20">
-                <SingleHeartIcon hearts={local.hearts} size={10} />
+            <div className={`flex flex-wrap items-center justify-end pointer-events-none ${isTablet ? 'gap-1.5 mt-1' : 'gap-1 mt-0.5'}`}>
+              <div
+                className={`flex items-center rounded-full bg-black/75 border border-white/20 ${
+                  isTablet ? 'gap-2 px-3 py-1' : 'gap-1 px-1.5 py-0.5'
+                }`}
+              >
+                <SingleHeartIcon hearts={local.hearts} size={isTablet ? 15 : 10} />
                 <Heart
-                  className={`w-2.5 h-2.5 fill-current ${
+                  className={`${isTablet ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} fill-current ${
                     heartbeatTier === 'RUN!'
                       ? 'text-red-500'
                       : heartbeatTier === 'CLOSE'
@@ -1284,10 +1737,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     animation: heartbeatTier === 'QUIET' ? 'none' : `pulse ${pulseMs} infinite`,
                   }}
                 />
-                <span className="font-mono-hud text-[7px] font-bold text-zinc-200 uppercase">
+                <span className={`font-mono-hud font-bold text-zinc-200 uppercase ${isTablet ? 'text-[10px]' : 'text-[7px]'}`}>
                   {heartbeatTier}
                 </span>
-                <div className="w-9 h-1 rounded-full bg-zinc-900 border border-white/15 overflow-hidden">
+                <div
+                  className={`rounded-full bg-zinc-900 border border-white/15 overflow-hidden ${
+                    isTablet ? 'w-16 h-2' : 'w-9 h-1'
+                  }`}
+                >
                   <div
                     className={`h-full transition-all duration-100 ${
                       vitals.isExhausted ? 'bg-red-500' : 'bg-amber-300'
@@ -1298,27 +1755,43 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
 
               {(vitals.surface === 'mud' || vitals.surface === 'water') && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-950/90 border border-sky-500/65 text-sky-200 font-mono-hud text-[8px] uppercase">
-                  <Droplets className="w-2.5 h-2.5" />
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full bg-sky-950/90 border border-sky-500/65 text-sky-200 font-mono-hud uppercase ${
+                    isTablet ? 'px-2.5 py-1 text-[10px]' : 'px-1.5 py-0.5 text-[8px]'
+                  }`}
+                >
+                  <Droplets className={isTablet ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} />
                   {vitals.surface === 'mud' ? 'Mud' : 'Water'}
                 </span>
               )}
 
               {local.hitBoostTimer > 0 && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-orange-950/92 border border-orange-400 text-orange-200 font-mono-hud text-[8px] font-bold uppercase animate-pulse">
-                  <Zap className="w-2.5 h-2.5 text-amber-300" /> RUN +55% ({local.hitBoostTimer.toFixed(1)}s)
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full bg-orange-950/92 border border-orange-400 text-orange-200 font-mono-hud font-bold uppercase animate-pulse ${
+                    isTablet ? 'px-2.5 py-1 text-[10px]' : 'px-1.5 py-0.5 text-[8px]'
+                  }`}
+                >
+                  <Zap className={`${isTablet ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} text-amber-300`} /> RUN +55% ({local.hitBoostTimer.toFixed(1)}s)
                 </span>
               )}
 
               {local.speedBoostTimer > 0 && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-950/90 border border-amber-400 text-amber-200 font-mono-hud text-[8px] font-bold uppercase animate-pulse">
-                  <Wind className="w-2.5 h-2.5" /> +34%
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full bg-amber-950/90 border border-amber-400 text-amber-200 font-mono-hud font-bold uppercase animate-pulse ${
+                    isTablet ? 'px-2.5 py-1 text-[10px]' : 'px-1.5 py-0.5 text-[8px]'
+                  }`}
+                >
+                  <Wind className={isTablet ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} /> +34%
                 </span>
               )}
 
               {local.decodeBoostTimer > 0 && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-950/90 border border-sky-400 text-sky-200 font-mono-hud text-[8px] font-bold uppercase">
-                  <Sparkles className="w-2.5 h-2.5" /> +45%
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full bg-sky-950/90 border border-sky-400 text-sky-200 font-mono-hud font-bold uppercase ${
+                    isTablet ? 'px-2.5 py-1 text-[10px]' : 'px-1.5 py-0.5 text-[8px]'
+                  }`}
+                >
+                  <Sparkles className={isTablet ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} /> +45%
                 </span>
               )}
             </div>
@@ -1330,16 +1803,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {local?.status === 'alive' && local.actionLabel && (
         <div
           className={`absolute left-1/2 -translate-x-1/2 z-20 rounded-lg bg-black/85 border border-amber-400/40 shadow-2xl ${
-            isMobile ? 'bottom-[4.5rem] w-48 px-3 py-1.5' : 'bottom-32 w-64 sm:w-80 px-4 py-2'
+            !isMobile
+              ? 'bottom-32 w-64 sm:w-80 px-4 py-2'
+              : isTablet
+              ? 'bottom-28 w-72 px-4 py-2.5'
+              : 'bottom-[4.5rem] w-48 px-3 py-1.5'
           }`}
         >
-          <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-zinc-100 mb-1">
+          <div
+            className={`flex items-center justify-between font-semibold uppercase tracking-wider text-zinc-100 mb-1 ${
+              isTablet || !isMobile ? 'text-xs' : 'text-[10px]'
+            }`}
+          >
             <span className="truncate">{local.actionLabel}</span>
             <span className="font-mono-hud text-amber-300 ml-2 tabular-nums">
               {Math.min(100, Math.max(0, smoothActionProg)).toFixed(1)}%
             </span>
           </div>
-          <div className="w-full h-2 sm:h-2.5 rounded-full bg-zinc-900 overflow-hidden border border-white/15">
+          <div className={`w-full rounded-full bg-zinc-900 overflow-hidden border border-white/15 ${isTablet || !isMobile ? 'h-2.5' : 'h-2'}`}>
             <div
               className="h-full progress-shimmer-bar rounded-full"
               style={{ width: `${Math.min(100, Math.max(0.5, smoothActionProg)).toFixed(2)}%` }}
@@ -1352,18 +1833,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {activeVerse && local?.status === 'alive' && (
         <div
           className={`absolute left-1/2 -translate-x-1/2 z-20 bg-[#0b0a0c]/92 border border-zinc-700/75 border-t-2 border-t-amber-500/90 shadow-xl ${
-            isMobile
-              ? 'bottom-2 w-[46%] max-w-[290px] px-2 py-1.5'
-              : 'bottom-24 w-[92%] max-w-2xl px-5 py-3.5'
+            !isMobile
+              ? 'bottom-24 w-[92%] max-w-2xl px-5 py-3.5'
+              : isTablet
+              ? 'bottom-5 w-[44%] max-w-[440px] px-4 py-3'
+              : 'bottom-2 w-[46%] max-w-[290px] px-2 py-1.5'
           }`}
         >
           <div className="flex items-center justify-between mb-0.5 pb-0.5 border-b border-zinc-800 gap-1.5">
             <div
-              className={`flex items-center gap-1 text-amber-400 font-bold uppercase tracking-[0.12em] truncate ${
-                isMobile ? 'text-[8px]' : 'text-[11px] tracking-[0.2em] gap-1.5'
+              className={`flex items-center gap-1 text-amber-400 font-bold uppercase truncate ${
+                isTablet || !isMobile
+                  ? 'text-[11px] tracking-[0.18em] gap-1.5'
+                  : 'text-[8px] tracking-[0.12em]'
               }`}
             >
-              <BookOpen className={isMobile ? 'w-2.5 h-2.5 shrink-0' : 'w-3 h-3 shrink-0'} />
+              <BookOpen className={isTablet || !isMobile ? 'w-3.5 h-3.5 shrink-0' : 'w-2.5 h-2.5 shrink-0'} />
               <span className="truncate">{activeVerse.reference}</span>
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -1393,7 +1878,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           <p
             className={`font-horror text-center leading-snug tracking-wide py-0.5 select-none ${
-              isMobile ? 'text-[9.5px]' : 'text-sm sm:text-base leading-relaxed'
+              !isMobile
+                ? 'text-sm sm:text-base leading-relaxed'
+                : isTablet
+                ? 'text-sm leading-relaxed'
+                : 'text-[9.5px]'
             }`}
           >
             {verseWords.map((word, idx) => {
@@ -1442,7 +1931,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             e.stopPropagation();
             triggerSkillCheckAttempt(true);
           }}
-          className="pointer-events-auto fixed top-[42%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center cursor-pointer active:scale-95"
+          className={`pointer-events-auto fixed top-[42%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 rounded-full flex items-center justify-center cursor-pointer active:scale-95 touch-manipulation ${
+            isTablet ? 'w-38 h-38' : 'w-28 h-28 sm:w-32 sm:h-32'
+          }`}
           aria-label="Stop decoding in red zone"
         >
           <svg viewBox="0 0 120 120" className="w-full h-full drop-shadow-[0_0_18px_rgba(0,0,0,0.95)]">
@@ -1482,36 +1973,44 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             />
             <circle cx="60" cy="60" r="5" fill="#fafafa" />
           </svg>
-          <span className="absolute bottom-2 text-[9px] sm:text-[10px] font-mono-hud font-bold uppercase tracking-widest text-red-300 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+          <span
+            className={`absolute bottom-2 font-mono-hud font-bold uppercase tracking-widest text-red-300 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] ${
+              isTablet ? 'text-xs' : 'text-[9px] sm:text-[10px]'
+            }`}
+          >
             STOP
           </span>
         </button>
       )}
 
-      {/* MOBILE RIGHT-MIDDLE ROW: Eye Button (Left, with space) + Action Info (Exact middle between Heart/QUIET/Water & Flashlight!) */}
+      {/* MOBILE & IPAD RIGHT-MIDDLE ROW: Eye Button (Left, with space) + Action Info */}
       {isMobile && local?.status === 'alive' && (
         <div
-          style={{ right: 'max(0.65rem, env(safe-area-inset-right))' }}
-          className="fixed top-[36%] -translate-y-1/2 z-20 flex items-center justify-end gap-3.5 pointer-events-none"
+          style={{ right: isTablet ? 'max(1.25rem, env(safe-area-inset-right))' : 'max(0.65rem, env(safe-area-inset-right))' }}
+          className={`fixed -translate-y-1/2 z-20 flex items-center justify-end pointer-events-none ${
+            isTablet ? 'top-[38%] gap-4' : 'top-[36%] gap-3.5'
+          }`}
         >
-          {/* Free-Look EYE Button on the LEFT side of Action Info with clean gap-3.5 spacing! */}
+          {/* Free-Look EYE Button on the LEFT side of Action Info */}
           <button
             type="button"
             onTouchStart={handleEyeTouchStart}
             onTouchMove={handleEyeTouchMove}
             onTouchEnd={handleEyeTouchEnd}
             onTouchCancel={handleEyeTouchEnd}
-            className={`pointer-events-auto shrink-0 w-10 h-10 rounded-full border-2 flex items-center justify-center transition select-none shadow-lg ${
+            className={`pointer-events-auto shrink-0 rounded-full border-2 flex items-center justify-center transition select-none shadow-lg touch-manipulation ${
+              isTablet ? 'w-14 h-14' : isSmallPhone ? 'w-9 h-9' : 'w-11 h-11'
+            } ${
               eyeFreeLookActive
                 ? 'bg-sky-900/90 border-sky-300 text-sky-100 scale-110'
                 : 'bg-[#0c0c0f]/82 border-zinc-400/80 text-zinc-100'
             }`}
             aria-label="Hold and drag to look around"
           >
-            <Eye className="w-4 h-4" />
+            <Eye className={isTablet ? 'w-6 h-6' : 'w-4 h-4'} />
           </button>
 
-          {/* Action Guide Pill in the exact middle between Heart/QUIET/Water (above) and Flashlight (below) */}
+          {/* Action Guide Pill in the exact middle between Vitals (above) and Action Wheel (below) */}
           {prompt && !skillCheck && (
             <button
               type="button"
@@ -1530,7 +2029,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 e.stopPropagation();
                 stopHoldInteract();
               }}
-              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border transition select-none cursor-pointer shadow-lg pl-0.5 pr-2.5 py-0.5 max-w-[44vw] ${
+              className={`pointer-events-auto inline-flex items-center rounded-full border transition select-none cursor-pointer shadow-lg touch-manipulation ${
+                isTablet
+                  ? 'gap-2.5 pl-1.5 pr-4 py-1.5 max-w-[40vw]'
+                  : 'gap-1.5 pl-0.5 pr-2.5 py-0.5 max-w-[44vw]'
+              } ${
                 holdingInteractUi
                   ? 'bg-amber-950/88 border-amber-300 scale-95'
                   : 'bg-black/78 border-amber-400/75'
@@ -1538,15 +2041,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               aria-label={formatOneLineAction(prompt)}
             >
               <span
-                className={`shrink-0 w-6 h-6 rounded-full border-2 flex items-center justify-center ${
+                className={`shrink-0 rounded-full border-2 flex items-center justify-center ${
+                  isTablet ? 'w-9 h-9' : 'w-6 h-6'
+                } ${
                   holdingInteractUi
                     ? 'bg-amber-400/30 border-amber-200'
                     : 'bg-amber-500/15 border-amber-400 animate-pulse'
                 }`}
               >
-                <Hand className="w-3 h-3 text-amber-300" />
+                <Hand className={`${isTablet ? 'w-4.5 h-4.5' : 'w-3 h-3'} text-amber-300`} />
               </span>
-              <span className="font-semibold uppercase tracking-wider text-zinc-100 whitespace-nowrap truncate text-[8.5px]">
+              <span
+                className={`font-semibold uppercase tracking-wider text-zinc-100 whitespace-nowrap truncate ${
+                  isTablet ? 'text-xs' : isSmallPhone ? 'text-[8px]' : 'text-[9px]'
+                }`}
+              >
                 {formatOneLineAction(prompt)}
               </span>
             </button>
@@ -1799,8 +2308,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Blood Chair Full-Screen Swipe-to-Look Layer (Mobile) */}
-      {isMobile && local?.status === 'chaired' && !mobilePauseOpen && (
+      {/* Blood Chair Full-Screen Swipe-to-Look Layer (Mobile / iPad) */}
+      {isMobile && local?.status === 'chaired' && !mobilePauseOpen && !minimapOpen && (
         <div
           onTouchStart={handleLookStart}
           onTouchMove={handleLookMove}
@@ -1814,11 +2323,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {local?.status === 'chaired' && (
         <div
           className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-30 text-center flex flex-col items-center gap-1.5 drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)] ${
-            isMobile ? 'bottom-4' : 'bottom-8'
+            isTablet || !isMobile ? 'bottom-8' : 'bottom-4'
           }`}
           onTouchStart={(e) => e.stopPropagation()}
         >
-          <p className={`font-horror font-bold text-red-400 tracking-wider ${isMobile ? 'text-sm' : 'text-lg'}`}>
+          <p className={`font-horror font-bold text-red-400 tracking-wider ${isTablet || !isMobile ? 'text-xl' : 'text-sm'}`}>
             {Math.ceil(local.chairTimer)}s
           </p>
           <button
@@ -1828,15 +2337,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               e.stopPropagation();
               handlePressCallHelp();
             }}
-            className={`pointer-events-auto inline-flex items-center justify-center gap-1.5 font-semibold uppercase tracking-wider transition active:scale-95 cursor-pointer ${
-              isMobile ? 'text-[11px]' : 'text-xs'
+            className={`pointer-events-auto inline-flex items-center justify-center gap-1.5 font-semibold uppercase tracking-wider transition active:scale-95 cursor-pointer touch-manipulation ${
+              isTablet ? 'text-sm px-4 py-1.5 rounded-full bg-black/60 border border-amber-400/40' : isMobile ? 'text-[11px]' : 'text-xs'
             } ${
               helpPingCd > 0
                 ? 'text-zinc-400 cursor-not-allowed'
                 : 'text-amber-300 hover:text-amber-200 animate-pulse'
             }`}
           >
-            <Megaphone className={isMobile ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+            <Megaphone className={isTablet || !isMobile ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
             <span>
               {helpPingCd > 0
                 ? `Help Sent (${helpPingCd}s)`
@@ -1931,8 +2440,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* MOBILE LEFT-CENTER MIC / VOICE CHAT BUTTON (always accessible, even when chaired or spectating!) */}
-      {isMobile && local && !mobilePauseOpen && (
+      {/* MOBILE & IPAD LEFT-CENTER MIC / VOICE CHAT BUTTON (always accessible, even when chaired or spectating!) */}
+      {isMobile && local && !mobilePauseOpen && !minimapOpen && (
         <button
           type="button"
           onTouchStart={(e) => {
@@ -1942,18 +2451,36 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             e.stopPropagation();
             onEnableMic();
           }}
-          style={{ left: 'max(0.5rem, env(safe-area-inset-left))' }}
-          className={`pointer-events-auto fixed top-1/2 -translate-y-1/2 z-30 flex items-center gap-1 px-2 py-1 rounded-full border text-[8px] font-bold uppercase tracking-wider active:scale-95 transition ${
+          style={{
+            left: isTablet
+              ? 'max(1.25rem, env(safe-area-inset-left))'
+              : 'max(0.5rem, env(safe-area-inset-left))',
+          }}
+          className={`pointer-events-auto fixed top-1/2 -translate-y-1/2 z-30 flex items-center rounded-full border font-bold uppercase tracking-wider active:scale-95 transition touch-manipulation ${
+            isTablet
+              ? 'gap-2 px-4 py-2 text-xs'
+              : isSmallPhone
+              ? 'gap-1 px-2 py-1 text-[8px]'
+              : 'gap-1.5 px-2.5 py-1.5 text-[9px]'
+          } ${
             voiceMicOn
               ? 'bg-emerald-950/90 border-emerald-400 text-emerald-200'
               : 'bg-red-950/90 border-red-500 text-red-200'
           }`}
           aria-label="Toggle Voice Mic"
         >
-          {voiceMicOn ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+          {voiceMicOn ? (
+            <Mic className={isTablet ? 'w-4 h-4' : 'w-3 h-3'} />
+          ) : (
+            <MicOff className={isTablet ? 'w-4 h-4' : 'w-3 h-3'} />
+          )}
           <span>{voiceMicOn ? 'Mic' : 'Muted'}</span>
           {voiceMicOn && (
-            <span className="w-3.5 h-1 rounded-full bg-zinc-900 overflow-hidden">
+            <span
+              className={`rounded-full bg-zinc-900 overflow-hidden ${
+                isTablet ? 'w-6 h-1.5' : 'w-3.5 h-1'
+              }`}
+            >
               <span
                 className="block h-full bg-emerald-400 transition-all duration-75"
                 style={{ width: `${Math.max(15, Math.round(micLevel * 100))}%` }}
@@ -1963,8 +2490,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </button>
       )}
 
-      {/* ==================== MOBILE TOUCH CONTROLS (LANDSCAPE) ==================== */}
-      {isMobile && local && canMove && (
+      {/* ==================== MOBILE & IPAD TOUCH CONTROLS (LANDSCAPE) ==================== */}
+      {isMobile && local && canMove && !minimapOpen && (
         <>
           {/* Left-Half Virtual Joystick Touch Zone */}
           <div
@@ -1984,9 +2511,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             className="absolute top-14 right-0 bottom-0 w-1/2 z-10 pointer-events-auto"
           />
 
-          {/* MOBA-STYLE LEFT ANALOG JOYSTICK */}
+          {/* MOBA-STYLE LEFT ANALOG JOYSTICK (Enlarged on iPad / Tablet!) */}
           <div
-            className={`pointer-events-none z-20 w-26 h-26 rounded-full border-2 flex items-center justify-center ${
+            className={`pointer-events-none z-20 rounded-full border-2 flex items-center justify-center ${
+              isTablet
+                ? 'w-40 h-40'
+                : isSmallPhone
+                ? 'w-24 h-24'
+                : 'w-28 h-28'
+            } ${
               joyActive
                 ? 'fixed -translate-x-1/2 -translate-y-1/2 bg-[#0c0c0f]/70 border-amber-300/80 opacity-100'
                 : 'absolute bg-[#0c0c0f]/45 border-zinc-400/55 opacity-85'
@@ -1995,30 +2528,46 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               joyActive && joyOrigin
                 ? { left: joyOrigin.x, top: joyOrigin.y }
                 : {
-                    left: 'max(0.9rem, env(safe-area-inset-left))',
-                    bottom: 'max(0.8rem, env(safe-area-inset-bottom))',
+                    left: isTablet
+                      ? 'max(1.75rem, env(safe-area-inset-left))'
+                      : 'max(0.9rem, env(safe-area-inset-left))',
+                    bottom: isTablet
+                      ? 'max(1.5rem, env(safe-area-inset-bottom))'
+                      : 'max(0.8rem, env(safe-area-inset-bottom))',
                   }
             }
           >
-            <div className="relative w-18 h-18 rounded-full border border-white/20 flex items-center justify-center">
-              <span className="absolute top-0.5 text-[7px] text-zinc-400/75">&#9650;</span>
-              <span className="absolute bottom-0.5 text-[7px] text-zinc-400/75">&#9660;</span>
-              <span className="absolute left-1 text-[7px] text-zinc-400/75">&#9664;</span>
-              <span className="absolute right-1 text-[7px] text-zinc-400/75">&#9654;</span>
+            <div
+              className={`relative rounded-full border border-white/20 flex items-center justify-center ${
+                isTablet ? 'w-28 h-28' : isSmallPhone ? 'w-16 h-16' : 'w-20 h-20'
+              }`}
+            >
+              <span className={`absolute top-1 text-zinc-400/75 ${isTablet ? 'text-[10px]' : 'text-[7px]'}`}>&#9650;</span>
+              <span className={`absolute bottom-1 text-zinc-400/75 ${isTablet ? 'text-[10px]' : 'text-[7px]'}`}>&#9660;</span>
+              <span className={`absolute left-1.5 text-zinc-400/75 ${isTablet ? 'text-[10px]' : 'text-[7px]'}`}>&#9664;</span>
+              <span className={`absolute right-1.5 text-zinc-400/75 ${isTablet ? 'text-[10px]' : 'text-[7px]'}`}>&#9654;</span>
               <div
-                className="w-10 h-10 rounded-full bg-gradient-to-b from-zinc-100 to-zinc-400 border-2 border-white shadow"
+                className={`rounded-full bg-gradient-to-b from-zinc-100 to-zinc-400 border-2 border-white shadow ${
+                  isTablet ? 'w-14 h-14' : isSmallPhone ? 'w-9 h-9' : 'w-11 h-11'
+                }`}
                 style={{ transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)` }}
               />
             </div>
           </div>
 
-          {/* MOBA-STYLE RADIAL ARC ACTION WHEEL (Bottom-Right Thumb Arc — NO Battery button!) */}
+          {/* MOBA-STYLE RADIAL ARC ACTION WHEEL (Enlarged on iPad / Tablet, Responsive on Phones!) */}
           {local.status === 'alive' && (
             <div
-              className="absolute z-20 w-44 h-44 pointer-events-none"
+              className={`absolute z-20 pointer-events-none ${
+                isTablet ? 'w-72 h-72' : isSmallPhone ? 'w-42 h-42' : 'w-48 h-48'
+              }`}
               style={{
-                right: 'max(0.65rem, env(safe-area-inset-right))',
-                bottom: 'max(0.55rem, env(safe-area-inset-bottom))',
+                right: isTablet
+                  ? 'max(1.5rem, env(safe-area-inset-right))'
+                  : 'max(0.65rem, env(safe-area-inset-right))',
+                bottom: isTablet
+                  ? 'max(1.35rem, env(safe-area-inset-bottom))'
+                  : 'max(0.55rem, env(safe-area-inset-bottom))',
               }}
             >
               {/* 1. Primary MOBA Corner Anchor: Interact / Hand (Hold for Shrine/Rescue, Tap for Door/Pallet) */}
@@ -2039,7 +2588,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   e.stopPropagation();
                   stopHoldInteract();
                 }}
-                className={`pointer-events-auto absolute right-0 bottom-0 w-16 h-16 rounded-full border-2 text-white flex flex-col items-center justify-center transition select-none ${
+                className={`pointer-events-auto absolute right-0 bottom-0 rounded-full border-2 text-white flex flex-col items-center justify-center transition select-none touch-manipulation ${
+                  isTablet ? 'w-24 h-24' : isSmallPhone ? 'w-15 h-15' : 'w-17 h-17'
+                } ${
                   holdingInteractUi
                     ? 'bg-red-700 border-amber-300 scale-90'
                     : prompt
@@ -2048,7 +2599,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 }`}
                 aria-label="Interact"
               >
-                <Hand className="w-6 h-6 text-amber-300" />
+                <Hand className={`${isTablet ? 'w-10 h-10' : 'w-6 h-6'} text-amber-300`} />
               </button>
 
               {/* 2. MOBA Inner-Left Skill Slot: Role Skill [Q] */}
@@ -2059,7 +2610,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   e.stopPropagation();
                   onUseSkill();
                 }}
-                className={`pointer-events-auto absolute right-[74px] bottom-[4px] w-12 h-12 rounded-full border-2 flex flex-col items-center justify-center text-[7px] font-bold uppercase active:scale-90 transition select-none ${
+                className={`pointer-events-auto absolute rounded-full border-2 flex flex-col items-center justify-center font-bold uppercase active:scale-90 transition select-none touch-manipulation ${
+                  isTablet
+                    ? 'right-[112px] bottom-[8px] w-[72px] h-[72px] text-[10px]'
+                    : isSmallPhone
+                    ? 'right-[68px] bottom-[4px] w-11 h-11 text-[6.5px]'
+                    : 'right-[78px] bottom-[4px] w-13 h-13 text-[7.5px]'
+                } ${
                   skillReady
                     ? 'bg-zinc-950/92 text-white'
                     : 'bg-[#0c0c0f]/82 border-zinc-600 text-zinc-400'
@@ -2067,7 +2624,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 style={skillReady ? { borderColor: roleInfo.color } : undefined}
                 aria-label={roleInfo.skillName}
               >
-                <Sparkles className="w-4 h-4" style={skillReady ? { color: roleInfo.color } : undefined} />
+                <Sparkles
+                  className={isTablet ? 'w-6 h-6' : 'w-4 h-4'}
+                  style={skillReady ? { color: roleInfo.color } : undefined}
+                />
                 <span className="leading-none mt-0.5">
                   {skillReady ? skillLabel : `${Math.ceil(local.skillCooldown)}s`}
                 </span>
@@ -2087,14 +2647,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   }
                   onToggleMobileRun(next);
                 }}
-                className={`pointer-events-auto absolute right-[62px] bottom-[62px] w-11 h-11 rounded-full border-2 flex flex-col items-center justify-center text-[7px] font-bold uppercase active:scale-90 transition select-none ${
+                className={`pointer-events-auto absolute rounded-full border-2 flex flex-col items-center justify-center font-bold uppercase active:scale-90 transition select-none touch-manipulation ${
+                  isTablet
+                    ? 'right-[94px] bottom-[94px] w-[66px] h-[66px] text-[10px]'
+                    : isSmallPhone
+                    ? 'right-[58px] bottom-[56px] w-10 h-10 text-[6.5px]'
+                    : 'right-[66px] bottom-[66px] w-12 h-12 text-[7.5px]'
+                } ${
                   mobileRunActive
                     ? 'bg-red-800/92 border-amber-400 text-white'
                     : 'bg-[#0c0c0f]/82 border-zinc-500 text-zinc-200'
                 }`}
                 aria-label="Toggle Sprint"
               >
-                <Zap className="w-3.5 h-3.5" />
+                <Zap className={isTablet ? 'w-5 h-5' : 'w-3.5 h-3.5'} />
                 <span>Run</span>
               </button>
 
@@ -2112,14 +2678,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   }
                   onToggleMobileCrouch(next);
                 }}
-                className={`pointer-events-auto absolute right-[10px] bottom-[78px] w-11 h-11 rounded-full border-2 flex flex-col items-center justify-center text-[7px] font-bold uppercase active:scale-90 transition select-none ${
+                className={`pointer-events-auto absolute rounded-full border-2 flex flex-col items-center justify-center font-bold uppercase active:scale-90 transition select-none touch-manipulation ${
+                  isTablet
+                    ? 'right-[14px] bottom-[114px] w-[66px] h-[66px] text-[10px]'
+                    : isSmallPhone
+                    ? 'right-[8px] bottom-[72px] w-10 h-10 text-[6.5px]'
+                    : 'right-[10px] bottom-[82px] w-12 h-12 text-[7.5px]'
+                } ${
                   mobileCrouchActive
                     ? 'bg-emerald-900/92 border-emerald-400 text-white'
                     : 'bg-[#0c0c0f]/82 border-zinc-500 text-zinc-200'
                 }`}
                 aria-label="Toggle Sneak"
               >
-                <Footprints className="w-3.5 h-3.5" />
+                <Footprints className={isTablet ? 'w-5 h-5' : 'w-3.5 h-3.5'} />
                 <span>Sneak</span>
               </button>
 
@@ -2131,19 +2703,44 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   e.stopPropagation();
                   onToggleFlashlight();
                 }}
-                className={`pointer-events-auto absolute right-[4px] bottom-[130px] w-10 h-10 rounded-full border flex flex-col items-center justify-center text-[7px] font-bold uppercase active:scale-90 transition select-none ${
+                className={`pointer-events-auto absolute rounded-full border flex flex-col items-center justify-center font-bold uppercase active:scale-90 transition select-none touch-manipulation ${
+                  isTablet
+                    ? 'right-[6px] bottom-[194px] w-[60px] h-[60px] text-[10px]'
+                    : isSmallPhone
+                    ? 'right-[4px] bottom-[120px] w-9 h-9 text-[6.5px]'
+                    : 'right-[4px] bottom-[138px] w-11 h-11 text-[7.5px]'
+                } ${
                   flashlightOn
                     ? 'bg-amber-900/88 border-amber-400 text-amber-100'
                     : 'bg-[#0c0c0f]/82 border-zinc-600 text-zinc-300'
                 }`}
                 aria-label="Toggle Flashlight"
               >
-                <Flashlight className="w-3 h-3" />
+                <Flashlight className={isTablet ? 'w-5 h-5' : 'w-3.5 h-3.5'} />
                 <span>{vitals.battery}%</span>
               </button>
             </div>
           )}
         </>
+      )}
+
+      {/* EXPANDED TACTICAL FULL-SCREEN MAP OVERLAY (PC: Press [M], Mobile/iPad: Tap Corner Mini-Map!) */}
+      {minimapOpen && map && !timeUpJumpscare && (
+        <ExpandedMapOverlay
+          map={map}
+          room={room}
+          localId={localId}
+          playerX={local?.x ?? 0}
+          playerZ={local?.z ?? 0}
+          playerYaw={local?.yaw ?? 0}
+          title={meta.title}
+          accentClass={meta.accent}
+          fill={meta.radarFill}
+          stroke={meta.radarBorder}
+          isMobile={isMobile}
+          isTablet={isTablet}
+          onClose={() => onCloseMinimap?.()}
+        />
       )}
     </div>
   );

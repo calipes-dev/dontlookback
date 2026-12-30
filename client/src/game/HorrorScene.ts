@@ -70,6 +70,7 @@ interface SceneCallbacks {
   onUseSkill: () => void;
   onCallHelp?: () => void;
   onToggleMic?: () => void;
+  onToggleMinimap?: () => void;
   onFlashlightBlind?: () => void;
   onPromptChange: (prompt: string | null) => void;
   onFlashlightChange: (on: boolean) => void;
@@ -161,6 +162,9 @@ export class HorrorScene {
       targetX: number;
       targetZ: number;
       targetYaw: number;
+      velX: number;
+      velZ: number;
+      lastSyncMs: number;
       smoothSpeed: number;
       lastOccluded: boolean;
     }
@@ -173,6 +177,8 @@ export class HorrorScene {
   private chairMouseLastX = 0;
   private chairMouseLastY = 0;
   private creatureMesh: THREE.Group | null = null;
+  private creatureNet = { x: 0, z: 0, velX: 0, velZ: 0, lastSyncMs: 0, initialized: false };
+  private lastSentInputKey = '';
   private entitySilhouette: THREE.Group | null = null;
   // Pre-allocated zero-GC pooled Skill VFX (zero runtime Geometry/Material creation -> 60 FPS on mobile!)
   private vfxPool: {
@@ -1910,9 +1916,42 @@ export class HorrorScene {
         this.localNameplate = buildNameplateSprite(local.name, local.role);
         this.localPlayerMesh.add(this.localNameplate);
       }
+      const syncNow = performance.now();
       if (wasNull && this.creatureMesh) {
         this.creatureMesh.position.set(state.creature.x, 0, state.creature.z);
         this.creatureMesh.rotation.y = state.creature.yaw;
+        this.creatureNet = {
+          x: state.creature.x,
+          z: state.creature.z,
+          velX: 0,
+          velZ: 0,
+          lastSyncMs: syncNow,
+          initialized: true,
+        };
+      } else {
+        const prevC = this.creatureNet;
+        const dtNet = Math.max(0.03, Math.min(0.45, (syncNow - prevC.lastSyncMs) / 1000));
+        const dxC = state.creature.x - prevC.x;
+        const dzC = state.creature.z - prevC.z;
+        const distC = Math.hypot(dxC, dzC);
+        if (!prevC.initialized || distC > 6.0) {
+          prevC.velX = 0;
+          prevC.velZ = 0;
+        } else if (distC < 0.005) {
+          prevC.velX *= 0.25;
+          prevC.velZ *= 0.25;
+        } else {
+          const rawVx = dxC / dtNet;
+          const rawVz = dzC / dtNet;
+          const rawSpd = Math.hypot(rawVx, rawVz);
+          const clampScale = rawSpd > 9.5 ? 9.5 / rawSpd : 1;
+          prevC.velX = prevC.velX * 0.35 + rawVx * clampScale * 0.65;
+          prevC.velZ = prevC.velZ * 0.35 + rawVz * clampScale * 0.65;
+        }
+        prevC.x = state.creature.x;
+        prevC.z = state.creature.z;
+        prevC.lastSyncMs = syncNow;
+        prevC.initialized = true;
       }
       // Never rubber-band an actively walking player on slightly delayed server snapshots!
       // Only snap on spawn (wasNull), when forced onto a Blood Chair, or on extreme desync (>10m).
@@ -2017,8 +2056,9 @@ export class HorrorScene {
       }
     }
 
-    // Sync teammate targets (smooth 60 FPS interpolation & animation happen in updateGameplay!)
+    // Sync teammate targets (smooth 60 FPS velocity-predicted interpolation & animation happen in updateGameplay!)
     const activeIds = new Set<string>();
+    const syncPlayerNow = performance.now();
     for (const p of state.players) {
       if (
         p.id === localId ||
@@ -2052,14 +2092,36 @@ export class HorrorScene {
           targetX: p.x,
           targetZ: p.z,
           targetYaw: p.yaw,
+          velX: 0,
+          velZ: 0,
+          lastSyncMs: syncPlayerNow,
           smoothSpeed: 0,
           lastOccluded: false,
         };
         this.playerMeshes.set(p.id, entry);
       } else {
+        const dtNet = Math.max(0.03, Math.min(0.45, (syncPlayerNow - entry.lastSyncMs) / 1000));
+        const dx = p.x - entry.targetX;
+        const dz = p.z - entry.targetZ;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 6.0 || p.status === 'chaired') {
+          entry.velX = 0;
+          entry.velZ = 0;
+        } else if (dist < 0.005) {
+          entry.velX *= 0.2;
+          entry.velZ *= 0.2;
+        } else {
+          const rawVx = dx / dtNet;
+          const rawVz = dz / dtNet;
+          const rawSpd = Math.hypot(rawVx, rawVz);
+          const clampScale = rawSpd > 10.0 ? 10.0 / rawSpd : 1;
+          entry.velX = entry.velX * 0.35 + rawVx * clampScale * 0.65;
+          entry.velZ = entry.velZ * 0.35 + rawVz * clampScale * 0.65;
+        }
         entry.targetX = p.x;
         entry.targetZ = p.z;
         entry.targetYaw = p.yaw;
+        entry.lastSyncMs = syncPlayerNow;
       }
     }
     for (const [id, entry] of this.playerMeshes.entries()) {
@@ -2510,6 +2572,9 @@ export class HorrorScene {
       this.callbacks.onUseSkill();
     } else if (code === 'KeyV') {
       this.callbacks.onToggleMic?.();
+    } else if (code === 'KeyM') {
+      e.preventDefault();
+      this.callbacks.onToggleMinimap?.();
     } else if (code === 'KeyF' || code === 'Digit1') {
       this.toggleFlashlight();
     }
@@ -3074,12 +3139,25 @@ export class HorrorScene {
         this.creatureMesh.scale.set(1, 1, 1);
       }
 
-      // ---- Smooth, distance-driven Entity locomotion (no foot sliding, no yaw snapping) ----
+      // ---- Smooth, velocity-predicted Entity locomotion (zero stutter across WiFi latency!) ----
       const cud = this.creatureMesh.userData as Record<string, number>;
       const prevCx = this.creatureMesh.position.x;
       const prevCz = this.creatureMesh.position.z;
-      this.tmpVec.set(c.x, 0, c.z);
-      this.creatureMesh.position.lerp(this.tmpVec, Math.min(1, 1 - Math.exp(-10 * dt)));
+      const cLeadSec = Math.min(0.14, Math.max(0, (nowMs - this.creatureNet.lastSyncMs) / 1000));
+      let predCx = c.x + this.creatureNet.velX * cLeadSec;
+      let predCz = c.z + this.creatureNet.velZ * cLeadSec;
+      if (this.map && !isWalkable(this.map, predCx, predCz, 0.25, this.roomState.doors)) {
+        predCx = c.x;
+        predCz = c.z;
+      }
+      const cErr = Math.hypot(predCx - prevCx, predCz - prevCz);
+      if (cErr > 6.5) {
+        this.creatureMesh.position.x = c.x;
+        this.creatureMesh.position.z = c.z;
+      } else {
+        this.tmpVec.set(predCx, 0, predCz);
+        this.creatureMesh.position.lerp(this.tmpVec, Math.min(1, 1 - Math.exp(-13 * dt)));
+      }
       const cMoved = Math.hypot(this.creatureMesh.position.x - prevCx, this.creatureMesh.position.z - prevCz);
       const cSpeedRaw = dt > 0 ? cMoved / dt : 0;
       cud.smoothSpeed = (cud.smoothSpeed ?? 0) + (cSpeedRaw - (cud.smoothSpeed ?? 0)) * Math.min(1, dt * 6);
@@ -3308,7 +3386,7 @@ export class HorrorScene {
       if (!entry) continue;
       const prevX = entry.group.position.x;
       const prevZ = entry.group.position.z;
-      const lerpAlpha = Math.min(1, 1 - Math.exp(-12 * dt));
+      const lerpAlpha = Math.min(1, 1 - Math.exp(-14 * dt));
 
       let desiredYaw = entry.targetYaw;
       if (p.status === 'chaired') {
@@ -3317,9 +3395,20 @@ export class HorrorScene {
         entry.group.position.set(seat.x, 0, seat.z);
         desiredYaw = seat.facingYaw;
       } else {
-        entry.group.position.x += (entry.targetX - entry.group.position.x) * lerpAlpha;
-        entry.group.position.y += (0 - entry.group.position.y) * lerpAlpha;
-        entry.group.position.z += (entry.targetZ - entry.group.position.z) * lerpAlpha;
+        const pLeadSec = Math.min(0.14, Math.max(0, (nowMs - entry.lastSyncMs) / 1000));
+        let predX = entry.targetX + entry.velX * pLeadSec;
+        let predZ = entry.targetZ + entry.velZ * pLeadSec;
+        if (this.map && !isWalkable(this.map, predX, predZ, 0.24, this.roomState.doors)) {
+          predX = entry.targetX;
+          predZ = entry.targetZ;
+        }
+        if (Math.hypot(predX - prevX, predZ - prevZ) > 6.5) {
+          entry.group.position.set(entry.targetX, 0, entry.targetZ);
+        } else {
+          entry.group.position.x += (predX - entry.group.position.x) * lerpAlpha;
+          entry.group.position.y += (0 - entry.group.position.y) * lerpAlpha;
+          entry.group.position.z += (predZ - entry.group.position.z) * lerpAlpha;
+        }
       }
 
       const remoteTyping =
@@ -4167,20 +4256,31 @@ export class HorrorScene {
       });
     }
 
-    // Send input to server at ~20Hz
-    if (nowMs - this.lastInputSend > 50) {
-      this.lastInputSend = nowMs;
-      this.callbacks.onSendInput({
-        x: this.pos.x,
-        y: this.currentEyeHeight,
-        z: this.pos.z,
-        yaw: this.yaw,
-        pitch: this.pitch,
-        isRunning,
-        isCrouching,
-        flashlightOn: this.flashlightOn,
-        isHoldingInteract: this.holdingInteract || this.mobileHoldingInteract,
-      });
+    // Send quantized input at ~20Hz while moving/acting, or 4.5Hz heartbeat when stationary
+    const elapsedSend = nowMs - this.lastInputSend;
+    if (elapsedSend >= 48) {
+      const qx = Math.round(this.pos.x * 100) / 100;
+      const qy = Math.round(this.currentEyeHeight * 100) / 100;
+      const qz = Math.round(this.pos.z * 100) / 100;
+      const qYaw = Math.round(this.yaw * 1000) / 1000;
+      const qPitch = Math.round(this.pitch * 1000) / 1000;
+      const holdInt = this.holdingInteract || this.mobileHoldingInteract;
+      const key = `${qx},${qy},${qz},${qYaw},${qPitch},${isRunning ? 1 : 0},${isCrouching ? 1 : 0},${this.flashlightOn ? 1 : 0},${holdInt ? 1 : 0}`;
+      if (key !== this.lastSentInputKey || elapsedSend >= 220) {
+        this.lastSentInputKey = key;
+        this.lastInputSend = nowMs;
+        this.callbacks.onSendInput({
+          x: qx,
+          y: qy,
+          z: qz,
+          yaw: qYaw,
+          pitch: qPitch,
+          isRunning,
+          isCrouching,
+          flashlightOn: this.flashlightOn,
+          isHoldingInteract: holdInt,
+        });
+      }
     }
 
     // Update interaction prompt ONLY when text actually changes (prevents redundant React checks!)
