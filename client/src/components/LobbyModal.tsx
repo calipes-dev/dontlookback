@@ -27,6 +27,8 @@ interface LobbyModalProps {
   room: RoomStatePayload | null;
   localId: string | null;
   connected: boolean;
+  serverStatus?: 'ready' | 'waking' | 'connecting';
+  serverRegion?: string | null;
   onlineCount: number;
   busy: boolean;
   error: string | null;
@@ -68,6 +70,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   room,
   localId,
   connected,
+  serverStatus = 'connecting',
+  serverRegion = null,
   onlineCount,
   busy,
   error,
@@ -392,7 +396,13 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       connected ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
                     }`}
                   />
-                  {connected ? `${onlineCount} Online` : 'Connecting...'}
+                  {connected
+                    ? serverRegion
+                      ? `${serverRegion} · ${onlineCount} Online`
+                      : `${onlineCount} Online`
+                    : serverStatus === 'waking'
+                    ? 'Waking Server...'
+                    : 'Connecting...'}
                 </span>
               </div>
               <button
@@ -403,6 +413,12 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 <ArrowLeft className="w-3.5 h-3.5" /> Menu
               </button>
             </div>
+
+            {!connected && serverStatus === 'waking' && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-amber-950/60 border border-amber-700/70 text-amber-200 text-xs leading-relaxed">
+                Waking the free game server (first load after idle takes ~20–40s). Multiplayer buttons will connect automatically once ready — <span className="font-semibold text-white">Play Solo</span> starts instantly!
+              </div>
+            )}
 
             {error && (
               <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-red-950/70 border border-red-700/80 text-red-200 text-xs">

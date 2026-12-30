@@ -11,6 +11,11 @@ export class GameRoom extends GameEngine {
   private lastBroadcastState: RoomStatePayload | null = null;
   private tickSeq = 0;
   private ticksSinceKeyframe = 0;
+  public lastActivityAt = Date.now();
+
+  public touchActivity(): void {
+    this.lastActivityAt = Date.now();
+  }
 
   constructor(code: string, io: Server, isMatchmaking = false) {
     super(

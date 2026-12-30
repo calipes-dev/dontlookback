@@ -39,6 +39,7 @@ interface GameClientCallbacks {
   onOnlineCount: (count: number) => void;
   onPingChange: (pingMs: number | null) => void;
   onServerRegion?: (region: string | null) => void;
+  onServerStatus?: (status: 'ready' | 'waking' | 'connecting') => void;
   onRoomState: (state: RoomStatePayload) => void;
   onGameEvent: (evt: GameEventPayload) => void;
   onVoiceSignal?: (fromPeerId: string, payload: Record<string, unknown>) => void;
@@ -58,18 +59,23 @@ const RTC_CONFIG: RTCConfiguration = buildRtcConfig();
 
 /**
  * Real-Time Unified Game Client:
- * 1. Dedicated Authoritative Edge Server (Cloudflare Workers + Durable Objects, `wss://`):
- *    Every player — including the room creator — connects directly to the closest edge PoP
- *    (Manila/Singapore ~15–45ms in PH), so each player's ping depends solely on their own WiFi/5G!
- * 2. Local/Self-Hosted Socket.IO Server (`npm run dev` / Node server) with WebSocket-first + compact ticks.
- * 3. Instant 0ms in-browser Solo + 3 AI Bots (never consumes server quota; submits scores to Neon /api/leaderboard).
- * 4. Emergency Vercel + Neon + WebRTC P2P fallback when no dedicated `VITE_SERVER_URL` is configured.
+ * 1. Dedicated Authoritative Game Server (Render Free Singapore Socket.IO or Cloudflare Workers/DO):
+ *    Every player — including the room creator — connects directly over persistent WebSockets,
+ *    so each player's ping depends solely on their own WiFi / 4G / 5G speed!
+ * 2. Silent auto-wake & patient cold-start reconnect for Render Free instances.
+ * 3. Instant 0ms in-browser Solo + 3 AI Bots (zero waiting even if free server is asleep!).
+ * 4. Emergency Vercel + Neon + WebRTC P2P fallback when no dedicated `VITE_SERVER_URL` is set.
  */
 export class GameClient {
   private callbacks: GameClientCallbacks;
   private playerToken: string;
   private socket: Socket | null = null;
   private useSocketMode = false;
+  private dedicatedSocketUrl: string | null = null;
+  private wakeTimer: ReturnType<typeof setInterval> | null = null;
+  private activeSocketRoomCode: string | null = null;
+  private activeSocketPhase: RoomStatePayload['phase'] | null = null;
+  private socketSavedScoreKey = '';
 
   // Dedicated Cloudflare Workers + Durable Objects native WebSocket mode
   private useWorkerMode = false;
@@ -136,20 +142,22 @@ export class GameClient {
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
     if (explicitServerUrl) {
+      const looksLikeRender =
+        explicitTransport === 'socketio' || /\.onrender\.com($|\/|:)/i.test(explicitServerUrl);
       const looksLikeWorker =
         explicitTransport === 'worker' || /\.workers\.dev($|\/|:)/i.test(explicitServerUrl);
-      if (looksLikeWorker) {
+      if (looksLikeRender) {
+        this.initSocketWithFallback(explicitServerUrl, true);
+      } else if (looksLikeWorker) {
         queueMicrotask(() => {
           if (!this.disposed) this.activateWorkerMode(explicitServerUrl);
         });
-      } else if (explicitTransport === 'socketio') {
-        this.initSocketWithFallback(explicitServerUrl);
       } else {
-        // Probe /api/health to detect custom-domain Cloudflare Worker vs Node Socket.IO server
+        // Probe /api/health to detect custom-domain Cloudflare Worker vs dedicated Node Socket.IO server
         this.workerProbePromise = this.probeAndInitServer(explicitServerUrl);
       }
     } else if (isLocalHost) {
-      this.initSocketWithFallback(undefined);
+      this.initSocketWithFallback(undefined, false);
     } else {
       // Defer activation to next microtask so `const client = new GameClient(...)` ALWAYS finishes initializing
       // before callbacks like onConnectedChange run (prevents TDZ ReferenceError on Vercel!)
@@ -160,7 +168,7 @@ export class GameClient {
   }
 
   public getLocalId(): string {
-    if (this.useWorkerMode) return this.playerToken;
+    if (this.mode === 'solo' || this.useWorkerMode) return this.playerToken;
     if (this.useSocketMode && this.socket?.id) return this.socket.id;
     return this.playerToken;
   }
@@ -206,37 +214,121 @@ export class GameClient {
     this.callbacks.onRoomState(this.lastReceivedState);
   }
 
-  private initSocketWithFallback(serverUrl?: string): void {
+  private stopWakePings(): void {
+    if (this.wakeTimer) {
+      clearInterval(this.wakeTimer);
+      this.wakeTimer = null;
+    }
+  }
+
+  /**
+   * Silently pings Render's /api/health endpoint the instant the Main Menu opens
+   * so a sleeping Render Free Singapore container wakes up in the background!
+   */
+  private startWakePings(serverUrl: string): void {
+    this.stopWakePings();
+    const wakeOnce = async () => {
+      if (this.disposed || this.socket?.connected) {
+        this.stopWakePings();
+        return;
+      }
+      try {
+        const res = await fetch(`${serverUrl}/api/health`, { method: 'GET', cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as {
+            region?: string;
+            online?: number;
+          } | null;
+          if (data?.region) this.callbacks.onServerRegion?.(data.region);
+          if (typeof data?.online === 'number') {
+            this.callbacks.onOnlineCount(Math.max(1, data.online));
+          }
+          // Server is awake — nudge Socket.IO if it is waiting on backoff
+          if (this.socket && !this.socket.connected && !this.socket.active) {
+            this.socket.connect();
+          }
+        }
+      } catch {
+        // Still booting (Render Free cold start takes ~20-45s); retry shortly
+      }
+    };
+    void wakeOnce();
+    this.wakeTimer = setInterval(() => void wakeOnce(), 5000);
+  }
+
+  private initSocketWithFallback(serverUrl?: string, isDedicated = false): void {
+    if (isDedicated && serverUrl) {
+      this.dedicatedSocketUrl = serverUrl;
+      this.useSocketMode = true;
+      queueMicrotask(() => {
+        if (!this.disposed && !this.socket?.connected) {
+          this.callbacks.onServerStatus?.('waking');
+        }
+      });
+      this.startWakePings(serverUrl);
+    }
+
     const opts = {
       transports: ['websocket', 'polling'] as ('websocket' | 'polling')[],
       upgrade: true,
-      reconnectionAttempts: 4,
-      timeout: 4000,
+      reconnection: true,
+      reconnectionAttempts: isDedicated ? Infinity : 4,
+      reconnectionDelay: 1200,
+      reconnectionDelayMax: 3500,
+      timeout: isDedicated ? 20000 : 4000,
     };
     const socket = serverUrl ? io(serverUrl, opts) : io(opts);
     this.socket = socket;
 
-    const fallbackTimer = window.setTimeout(() => {
-      if (!this.useSocketMode && !this.disposed) {
-        socket.disconnect();
-        this.socket = null;
-        this.activateServerlessMode();
-      }
-    }, 5000);
+    const fallbackTimer = isDedicated
+      ? null
+      : window.setTimeout(() => {
+          if (!this.useSocketMode && !this.disposed) {
+            socket.disconnect();
+            this.socket = null;
+            this.activateServerlessMode();
+          }
+        }, 5000);
 
     socket.on('connect', () => {
-      window.clearTimeout(fallbackTimer);
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      this.stopWakePings();
       this.useSocketMode = true;
       this.smoothedPing = null;
+      this.callbacks.onServerStatus?.('ready');
       this.callbacks.onConnectedChange(true, socket.id ?? this.playerToken);
       this.startSocketPingLoop();
+
+      // Seamless auto-reconnect if mobile player switched WiFi -> 5G mid-match!
+      if (
+        this.activeSocketRoomCode &&
+        (this.activeSocketPhase === 'playing' || this.activeSocketPhase === 'loading')
+      ) {
+        const codeToRestore = this.activeSocketRoomCode;
+        socket.emit(
+          'reconnect_room',
+          { roomCode: codeToRestore, playerToken: this.playerToken },
+          (res: RoomActionResult) => {
+            if (res?.ok && res.state) {
+              this.handleIncomingFullState(res.state);
+            }
+          }
+        );
+      }
     });
 
     socket.on('disconnect', () => {
       if (this.useSocketMode) {
         this.smoothedPing = null;
+        this.callbacks.onServerStatus?.(this.dedicatedSocketUrl ? 'connecting' : 'connecting');
         this.callbacks.onConnectedChange(false, null);
         this.callbacks.onPingChange(null);
+      }
+    });
+
+    socket.on('server_info', (info: { region?: string }) => {
+      if (this.useSocketMode && info?.region) {
+        this.callbacks.onServerRegion?.(info.region);
       }
     });
 
@@ -245,7 +337,24 @@ export class GameClient {
     });
 
     socket.on('room_state', (state: RoomStatePayload) => {
-      if (this.useSocketMode) this.handleIncomingFullState(state);
+      if (!this.useSocketMode) return;
+      const prevPhase = this.activeSocketPhase;
+      this.activeSocketRoomCode = state.code;
+      this.activeSocketPhase = state.phase;
+      this.handleIncomingFullState(state);
+
+      // Host client idempotently mirrors finished match scores to Vercel /api/leaderboard
+      // so high scores always save even if DATABASE_URL isn't duplicated on Render!
+      if (prevPhase === 'playing' && state.phase === 'ended') {
+        const myId = this.getLocalId();
+        const me = state.players.find((p) => p.id === myId);
+        const scoreKey = `${state.code}:${state.mapSeed}:${Math.round(state.timeRemaining)}`;
+        if (me?.isHost && scoreKey !== this.socketSavedScoreKey) {
+          this.socketSavedScoreKey = scoreKey;
+          const finishedSeconds = Math.max(0, Math.round(state.roundDuration - state.timeRemaining));
+          void this.postLeaderboard(state.players, finishedSeconds);
+        }
+      }
     });
 
     socket.on('room_tick', (tick: CompactTickPayload) => {
@@ -258,6 +367,13 @@ export class GameClient {
 
     socket.on('game_event', (evt: GameEventPayload) => {
       if (this.useSocketMode) this.callbacks.onGameEvent(evt);
+    });
+
+    socket.on('room_closed', (data: { reason?: string }) => {
+      if (!this.useSocketMode) return;
+      this.activeSocketRoomCode = null;
+      this.activeSocketPhase = null;
+      this.callbacks.onRoomClosed?.(data?.reason || 'Room closed.');
     });
 
     socket.on('voice_signal', (data: { from: string; payload: Record<string, unknown> }) => {
@@ -296,18 +412,20 @@ export class GameClient {
         const data = (await res.json().catch(() => null)) as {
           engine?: string;
           colo?: string;
+          region?: string;
           online?: number;
         } | null;
         if (data?.engine === 'cloudflare-do') {
           this.activateWorkerMode(serverUrl, data.colo ?? null, data.online);
           return;
         }
+        if (data?.region) this.callbacks.onServerRegion?.(data.region);
       }
     } catch {
       window.clearTimeout(timer);
     }
     if (!this.disposed) {
-      this.initSocketWithFallback(serverUrl);
+      this.initSocketWithFallback(serverUrl, true);
     }
   }
 
@@ -1611,6 +1729,7 @@ export class GameClient {
   private async waitForSocketIfConnecting(): Promise<boolean> {
     if (this.useSocketMode && this.socket?.connected) return true;
     if (!this.socket) return false;
+    const waitMs = this.dedicatedSocketUrl ? 45_000 : 2200;
     return new Promise((resolve) => {
       const sock = this.socket;
       if (!sock) {
@@ -1625,7 +1744,7 @@ export class GameClient {
       const timer = window.setTimeout(() => {
         sock.off('connect', onConnect);
         resolve(Boolean(this.useSocketMode && sock.connected));
-      }, 2200);
+      }, waitMs);
       const onConnect = () => {
         window.clearTimeout(timer);
         this.useSocketMode = true;
@@ -1641,26 +1760,34 @@ export class GameClient {
     theme?: LocationTheme
   ): Promise<RoomActionResult> {
     this.lastJoinedPlayerName = playerName.trim().slice(0, 20) || 'Survivor';
-    const backend = await this.waitForServerReady();
-    // Local Node dev server supports solo via socket; Cloudflare Worker runs Solo locally at 0ms (zero quota usage!)
-    if (backend === 'socket' && this.socket?.connected) {
-      return new Promise((resolve) => {
-        this.socket!.emit(
-          'create_room',
-          { playerName, playerToken: this.playerToken },
-          (res: RoomActionResult) => {
-            if (!res?.ok) {
-              resolve(res ?? { ok: false, error: 'Could not start solo match.' });
-              return;
+    // Always run Solo locally at 0ms when using a dedicated remote server (Render/Cloudflare)
+    // so Solo starts instantaneously even while Render Free is waking up and uses zero server CPU!
+    if (!this.dedicatedSocketUrl && !this.useWorkerMode) {
+      const backend = await this.waitForServerReady();
+      if (backend === 'socket' && this.socket?.connected) {
+        return new Promise((resolve) => {
+          this.socket!.emit(
+            'create_room',
+            { playerName, playerToken: this.playerToken },
+            (res: RoomActionResult) => {
+              if (!res?.ok) {
+                resolve(res ?? { ok: false, error: 'Could not start solo match.' });
+                return;
+              }
+              this.socket!.emit('select_role', { role });
+              this.socket!.emit('start_game', { theme });
+              resolve(res);
             }
-            this.socket!.emit('select_role', { role });
-            this.socket!.emit('start_game', { theme });
-            resolve(res);
-          }
-        );
-      });
+          );
+        });
+      }
     }
 
+    if (this.useSocketMode && this.socket?.connected && this.activeSocketRoomCode) {
+      this.socket.emit('leave_room');
+      this.activeSocketRoomCode = null;
+      this.activeSocketPhase = null;
+    }
     this.stopWorkerRoom(true);
     this.stopServerlessRoom(true);
     this.mode = 'solo';
@@ -1675,6 +1802,7 @@ export class GameClient {
 
   public async createRoom(playerName: string): Promise<RoomActionResult> {
     this.lastJoinedPlayerName = playerName.trim().slice(0, 20) || 'Survivor';
+    this.stopServerlessRoom(false);
     const backend = await this.waitForServerReady();
 
     if (backend === 'worker' && this.workerBaseUrl) {
@@ -1701,9 +1829,22 @@ export class GameClient {
         this.socket!.emit(
           'create_room',
           { playerName, playerToken: this.playerToken },
-          (res: RoomActionResult) => resolve(res ?? { ok: false, error: 'Could not create room.' })
+          (res: RoomActionResult) => {
+            if (res?.ok && res.code) {
+              this.activeSocketRoomCode = res.code;
+              this.activeSocketPhase = res.state?.phase ?? 'lobby';
+            }
+            resolve(res ?? { ok: false, error: 'Could not create room.' });
+          }
         );
       });
+    }
+
+    if (this.dedicatedSocketUrl) {
+      return {
+        ok: false,
+        error: 'Free game server is still waking up. Wait a few seconds and tap Create Room again.',
+      };
     }
 
     try {
@@ -1743,6 +1884,7 @@ export class GameClient {
 
   public async findMatch(playerName: string): Promise<RoomActionResult> {
     this.lastJoinedPlayerName = playerName.trim().slice(0, 20) || 'Survivor';
+    this.stopServerlessRoom(false);
     const backend = await this.waitForServerReady();
 
     if (backend === 'worker' && this.workerBaseUrl) {
@@ -1782,9 +1924,22 @@ export class GameClient {
         this.socket!.emit(
           'find_match',
           { playerName, playerToken: this.playerToken },
-          (res: RoomActionResult) => resolve(res ?? { ok: false, error: 'Could not find a match.' })
+          (res: RoomActionResult) => {
+            if (res?.ok && res.code) {
+              this.activeSocketRoomCode = res.code;
+              this.activeSocketPhase = res.state?.phase ?? 'lobby';
+            }
+            resolve(res ?? { ok: false, error: 'Could not find a match.' });
+          }
         );
       });
+    }
+
+    if (this.dedicatedSocketUrl) {
+      return {
+        ok: false,
+        error: 'Free game server is still waking up. Wait a few seconds and tap Find a Match again.',
+      };
     }
 
     try {
@@ -1906,6 +2061,7 @@ export class GameClient {
 
   public async joinRoom(code: string, playerName: string): Promise<RoomActionResult> {
     this.lastJoinedPlayerName = playerName.trim().slice(0, 20) || 'Survivor';
+    this.stopServerlessRoom(false);
     const backend = await this.waitForServerReady();
 
     if (backend === 'worker') {
@@ -1917,9 +2073,22 @@ export class GameClient {
         this.socket!.emit(
           'join_room',
           { code, playerName, playerToken: this.playerToken },
-          (res: RoomActionResult) => resolve(res ?? { ok: false, error: 'Could not join room.' })
+          (res: RoomActionResult) => {
+            if (res?.ok && res.code) {
+              this.activeSocketRoomCode = res.code;
+              this.activeSocketPhase = res.state?.phase ?? 'lobby';
+            }
+            resolve(res ?? { ok: false, error: 'Could not join room.' });
+          }
         );
       });
+    }
+
+    if (this.dedicatedSocketUrl) {
+      return {
+        ok: false,
+        error: 'Free game server is still waking up. Wait a few seconds and tap Join again.',
+      };
     }
 
     try {
@@ -1962,7 +2131,9 @@ export class GameClient {
     if (this.useWorkerMode && (this.workerWs || this.workerRoomCode)) {
       this.stopWorkerRoom(true);
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    this.activeSocketRoomCode = null;
+    this.activeSocketPhase = null;
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('leave_room');
       return;
     }
@@ -1982,7 +2153,7 @@ export class GameClient {
       this.sendWorker({ t: 'select_role', role });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('select_role', { role });
       return;
     }
@@ -1999,7 +2170,7 @@ export class GameClient {
       this.sendWorker({ t: 'start_game', theme });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('start_game', { theme });
       return;
     }
@@ -2014,7 +2185,7 @@ export class GameClient {
       this.sendWorker({ t: 'client_ready' });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('client_ready');
       return;
     }
@@ -2030,7 +2201,7 @@ export class GameClient {
       this.sendWorker({ t: 'return_lobby' });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('return_lobby');
       return;
     }
@@ -2045,7 +2216,7 @@ export class GameClient {
       this.sendWorker({ t: 'input', d: input }, true);
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.volatile.emit('player_input', input);
       return;
     }
@@ -2064,7 +2235,7 @@ export class GameClient {
       this.sendWorker({ t: 'interact' });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('interact');
       return;
     }
@@ -2080,7 +2251,7 @@ export class GameClient {
       this.sendWorker({ t: 'stop_interact' });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('stop_interact');
       return;
     }
@@ -2096,7 +2267,7 @@ export class GameClient {
       this.sendWorker({ t: 'use_skill' });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('use_skill');
       return;
     }
@@ -2112,7 +2283,7 @@ export class GameClient {
       this.sendWorker({ t: 'call_help' });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('call_help');
       return;
     }
@@ -2128,7 +2299,7 @@ export class GameClient {
       this.sendWorker({ t: 'repel_creature' });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('repel_creature');
       return;
     }
@@ -2144,7 +2315,7 @@ export class GameClient {
       this.sendWorker({ t: 'skill_check', outcome });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('skill_check', { outcome });
       return;
     }
@@ -2160,7 +2331,7 @@ export class GameClient {
       this.sendWorker({ t: 'flashlight_blind' });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('flashlight_blind');
       return;
     }
@@ -2176,7 +2347,7 @@ export class GameClient {
       this.sendWorker({ t: 'voice_signal', to: toPeerId, payload });
       return;
     }
-    if (this.useSocketMode && this.socket?.connected) {
+    if (this.useSocketMode && this.mode !== 'solo' && this.socket?.connected) {
       this.socket.emit('voice_signal', { to: toPeerId, payload });
       return;
     }
@@ -2214,6 +2385,7 @@ export class GameClient {
 
   public dispose(): void {
     this.disposed = true;
+    this.stopWakePings();
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;

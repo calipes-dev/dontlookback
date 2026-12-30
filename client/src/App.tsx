@@ -111,6 +111,7 @@ export const App: React.FC = () => {
   const [onlineCount, setOnlineCount] = useState(1);
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [serverRegion, setServerRegion] = useState<string | null>(null);
+  const [serverStatus, setServerStatus] = useState<'ready' | 'waking' | 'connecting'>('connecting');
   const [lobbyBusy, setLobbyBusy] = useState(false);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
@@ -273,6 +274,9 @@ export const App: React.FC = () => {
       },
       onServerRegion: (region) => {
         setServerRegion(region);
+      },
+      onServerStatus: (status) => {
+        setServerStatus(status);
       },
       onRoomState: (nextRoom) => {
         latestRoomRef.current = nextRoom;
@@ -932,6 +936,8 @@ export const App: React.FC = () => {
           room={room}
           localId={localId}
           connected={connected}
+          serverStatus={serverStatus}
+          serverRegion={serverRegion}
           onlineCount={onlineCount}
           busy={lobbyBusy}
           error={lobbyError}

@@ -29,19 +29,37 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ apiBaseUrl, 
   useEffect(() => {
     let active = true;
     const base = apiBaseUrl ? apiBaseUrl.replace(/\/$/, '') : '';
-    fetch(`${base}/api/leaderboard?limit=20`)
-      .then((r) => r.json())
-      .then((data) => {
-        if (!active) return;
-        setConfigured(Boolean(data.configured));
-        setEntries(Array.isArray(data.entries) ? data.entries : []);
-        setLoading(false);
-      })
-      .catch(() => {
-        if (!active) return;
+    const urls = base ? ['/api/leaderboard?limit=20', `${base}/api/leaderboard?limit=20`] : ['/api/leaderboard?limit=20'];
+
+    void (async () => {
+      let lastData: { configured?: boolean; entries?: LeaderboardEntry[] } | null = null;
+      for (const url of urls) {
+        try {
+          const r = await fetch(url);
+          if (!r.ok) continue;
+          const data = (await r.json()) as { configured?: boolean; entries?: LeaderboardEntry[] };
+          lastData = data;
+          if (data?.configured) {
+            if (!active) return;
+            setConfigured(true);
+            setEntries(Array.isArray(data.entries) ? data.entries : []);
+            setLoading(false);
+            return;
+          }
+        } catch {
+          // Try next endpoint
+        }
+      }
+      if (!active) return;
+      if (lastData) {
+        setConfigured(Boolean(lastData.configured));
+        setEntries(Array.isArray(lastData.entries) ? lastData.entries : []);
+      } else {
         setError('Could not load leaderboard.');
-        setLoading(false);
-      });
+      }
+      setLoading(false);
+    })();
+
     return () => {
       active = false;
     };

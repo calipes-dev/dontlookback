@@ -1,0 +1,21 @@
+# 1-Click Free Dedicated Multiplayer Server Blueprint for Render (Singapore)
+# No credit card required, unlimited requests, ~40-65ms ping from the Philippines!
+services:
+  - type: web
+    name: dontlookback-server
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm install && npm run build:server
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SERVER_REGION
+        value: SG
+      - key: CLIENT_ORIGIN
+        value: "*"
+      - key: DATABASE_URL
+        sync: false

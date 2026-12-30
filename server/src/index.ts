@@ -38,17 +38,61 @@ const io = new Server(server, {
     methods: ['GET', 'POST'],
   },
   perMessageDeflate: false,
-  pingInterval: 10000,
-  pingTimeout: 8000,
+  pingInterval: 12000,
+  pingTimeout: 10000,
+  maxHttpBufferSize: 1e5,
 });
+
+const SERVER_REGION =
+  (process.env.SERVER_REGION || '').trim().toUpperCase() ||
+  (process.env.RENDER_REGION === 'singapore'
+    ? 'SG'
+    : (process.env.RENDER_REGION || '').trim().toUpperCase().slice(0, 3)) ||
+  'SG';
+
+const IDLE_LOBBY_TTL_MS = 10 * 60 * 1000; // 10 min idle lobby GC (protects Render 512MB RAM)
+const IDLE_MATCH_TTL_MS = 30 * 60 * 1000; // 30 min hard cap for stuck rooms
+const MIN_INPUT_INTERVAL_MS = 35; // ~28Hz per-socket input cap (protects Render 0.1 vCPU)
 
 const rooms = new Map<string, GameRoom>();
 const publicRooms = new Set<string>();
 const socketRoomMap = new Map<string, string>();
+const socketLastInputAt = new Map<string, number>();
 
 function broadcastOnlineCount(): void {
   io.emit('online_count', io.engine.clientsCount);
 }
+
+function destroyRoom(code: string, reason?: string): void {
+  const room = rooms.get(code);
+  if (!room) return;
+  if (reason) {
+    io.to(code).emit('room_closed', { reason });
+  }
+  room.dispose();
+  rooms.delete(code);
+  publicRooms.delete(code);
+  for (const [sid, rCode] of socketRoomMap.entries()) {
+    if (rCode === code) socketRoomMap.delete(sid);
+  }
+}
+
+// Periodic idle room garbage collector to keep memory lean on Render Free (512MB RAM)
+const gcTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [code, room] of rooms.entries()) {
+    const empty = room.getHumanCount() === 0;
+    const idleMs = now - room.lastActivityAt;
+    const expired =
+      empty ||
+      (room.phase !== 'playing' && idleMs > IDLE_LOBBY_TTL_MS) ||
+      idleMs > IDLE_MATCH_TTL_MS;
+    if (expired) {
+      destroyRoom(code, empty ? undefined : 'Room closed due to inactivity.');
+    }
+  }
+}, 60_000);
+gcTimer.unref?.();
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -59,14 +103,20 @@ function generateRoomCode(): string {
   return rooms.has(code) ? generateRoomCode() : code;
 }
 
-app.get('/api/health', (_req, res) => {
+const healthHandler = (_req: express.Request, res: express.Response) => {
   res.json({
     ok: true,
+    engine: 'socketio',
+    region: SERVER_REGION,
     rooms: rooms.size,
     online: io.engine.clientsCount,
+    uptimeSec: Math.round(process.uptime()),
     database: isDbConfigured() ? 'configured' : 'not_configured',
   });
-});
+};
+
+app.get('/api/health', healthHandler);
+app.get('/healthz', healthHandler);
 
 app.get('/api/leaderboard', async (req, res) => {
   try {
@@ -110,6 +160,7 @@ app.use(express.static(distClientPath));
 
 io.on('connection', (socket) => {
   broadcastOnlineCount();
+  socket.emit('server_info', { region: SERVER_REGION, engine: 'socketio' });
 
   socket.on('ping_check', (cb) => {
     if (typeof cb === 'function') cb();
@@ -139,6 +190,7 @@ io.on('connection', (socket) => {
 
     socket.join(targetRoom.code);
     socketRoomMap.set(socket.id, targetRoom.code);
+    targetRoom.touchActivity();
     targetRoom.addPlayer(socket.id, playerName, playerToken);
 
     if (typeof cb === 'function') {
@@ -153,6 +205,7 @@ io.on('connection', (socket) => {
 
     socket.join(code);
     socketRoomMap.set(socket.id, code);
+    room.touchActivity();
     room.addPlayer(socket.id, playerName, playerToken);
 
     if (typeof cb === 'function') {
@@ -180,6 +233,7 @@ io.on('connection', (socket) => {
 
       socket.join(cleanCode);
       socketRoomMap.set(socket.id, cleanCode);
+      room.touchActivity();
       room.addPlayer(socket.id, playerName, playerToken);
 
       if (typeof cb === 'function') {
@@ -218,6 +272,7 @@ io.on('connection', (socket) => {
       }
       socket.join(cleanCode);
       socketRoomMap.set(socket.id, cleanCode);
+      room.touchActivity();
       if (typeof cb === 'function') {
         cb({ ok: true, code: cleanCode, state: room.getState() });
       }
@@ -232,10 +287,7 @@ io.on('connection', (socket) => {
       const room = rooms.get(cleanCode);
       if (room) {
         const empty = room.abandonByToken(playerToken);
-        if (empty) {
-          rooms.delete(cleanCode);
-          publicRooms.delete(cleanCode);
-        }
+        if (empty) destroyRoom(cleanCode);
       }
       if (typeof cb === 'function') cb({ ok: true });
     }
@@ -249,84 +301,121 @@ io.on('connection', (socket) => {
     socketRoomMap.delete(socket.id);
     if (room) {
       const empty = room.removePlayer(socket.id);
-      if (empty) {
-        rooms.delete(code);
-        publicRooms.delete(code);
-      }
+      if (empty) destroyRoom(code);
     }
   });
 
   socket.on('start_game', ({ theme }: { theme?: LocationTheme } = {}) => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.startRound(socket.id, theme);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.startRound(socket.id, theme);
   });
 
   // Synchronized Loading Gate: clients emit client_ready once their 3D map & shaders finish loading!
   socket.on('client_ready', () => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.markClientReady(socket.id);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.markClientReady(socket.id);
   });
 
   socket.on('return_lobby', () => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.returnToLobby(socket.id);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.returnToLobby(socket.id);
   });
 
   socket.on('player_input', (input: PlayerInputPayload) => {
+    const now = Date.now();
+    const prev = socketLastInputAt.get(socket.id) ?? 0;
+    if (now - prev < MIN_INPUT_INTERVAL_MS) return;
+    socketLastInputAt.set(socket.id, now);
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.handlePlayerInput(socket.id, input);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.handlePlayerInput(socket.id, input);
   });
 
   socket.on('interact', () => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.handleInteract(socket.id);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.handleInteract(socket.id);
   });
 
   socket.on('stop_interact', () => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.handleStopInteract(socket.id);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.handleStopInteract(socket.id);
   });
 
   socket.on('select_role', ({ role }: { role: SurvivorRole }) => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.selectRole(socket.id, role);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.selectRole(socket.id, role);
   });
 
   socket.on('use_skill', () => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.handleUseSkill(socket.id);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.handleUseSkill(socket.id);
   });
 
   socket.on('repel_creature', () => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.handleRepelCreature(socket.id);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.handleRepelCreature(socket.id);
   });
 
   socket.on('skill_check', ({ outcome }: { outcome: SkillCheckOutcome }) => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.handleSkillCheck(socket.id, outcome);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.handleSkillCheck(socket.id, outcome);
   });
 
   socket.on('flashlight_blind', () => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.handleFlashlightBlind(socket.id);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.handleFlashlightBlind(socket.id);
   });
 
   socket.on('call_help', () => {
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
-    rooms.get(code)?.handleCallForHelp(socket.id);
+    const room = rooms.get(code);
+    if (!room) return;
+    room.touchActivity();
+    room.handleCallForHelp(socket.id);
   });
 
   socket.on('voice_signal', ({ to, payload }: { to: string; payload: Record<string, unknown> }) => {
@@ -336,6 +425,7 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     broadcastOnlineCount();
+    socketLastInputAt.delete(socket.id);
     const code = socketRoomMap.get(socket.id);
     if (!code) return;
     const room = rooms.get(code);
@@ -343,10 +433,7 @@ io.on('connection', (socket) => {
     if (room) {
       // Do NOT kick player on refresh during an active match — hold for 90s reconnect grace!
       const empty = room.markDisconnected(socket.id);
-      if (empty) {
-        rooms.delete(code);
-        publicRooms.delete(code);
-      }
+      if (empty) destroyRoom(code);
     }
   });
 });
